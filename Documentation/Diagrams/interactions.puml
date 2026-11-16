@@ -1,0 +1,33 @@
+@startuml
+!include H.inc
+title Interactions entre microservices — synchrone (OpenFeign) et asynchrone (RabbitMQ)
+left to right direction
+skinparam rectangleBackgroundColor #E3EFEA
+skinparam rectangleBorderColor #2F5D50
+rectangle User as U
+rectangle Carpooling as CP
+rectangle Booking as B
+rectangle Camping as CA
+rectangle Equipment as E
+rectangle Payment as P
+rectangle Communication as CO #E0F2F5
+B --> CP : OpenFeign\nbloquer les places
+CP --> U : OpenFeign\nvérifier le conducteur
+CA --> U : OpenFeign\nvérifier l'organisateur
+E --> CA : OpenFeign\nvérifier la participation
+B ..> P : PaymentRequested
+P ..> B : PaymentSucceeded / PaymentFailed
+B ..> CP : ReservationConfirmed / Cancelled
+B ..> P : ReservationCancelled\n(remboursement)
+CP ..> B : RideCancelled
+CA ..> E : OutingCreated, ParticipantLeft
+CA ..> CO : ParticipantJoined, OutingChanged
+CP ..> CO : RidePublished, RideCancelled
+B ..> CO : ReservationConfirmed / Cancelled
+P ..> CO : PaymentSucceeded / Failed
+E ..> CO : ContributionUpdated
+legend right
+  Trait plein : appel synchrone (OpenFeign)
+  Pointillés : événement asynchrone (RabbitMQ)
+endlegend
+@enduml

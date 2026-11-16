@@ -1,0 +1,44 @@
+@startuml
+!include H.inc
+title Scénario nominal — réservation d'une place puis paiement
+skinparam sequenceParticipantBackgroundColor #E3EFEA
+skinparam sequenceParticipantBorderColor #2F5D50
+skinparam sequenceLifeLineBorderColor #999999
+actor Membre
+participant "Gateway" as GW
+participant "Booking" as B
+participant "Carpooling" as CP
+queue "RabbitMQ" as MQ
+participant "Payment" as P
+participant "Communication" as CO
+Membre -> GW : POST /api/reservations (JWT)
+GW -> B : transmission
+B -> CP : OpenFeign POST /api/trajets/{id}/blocages
+alt places disponibles
+  CP --> B : 201 blocage (expire dans 15 min), prix total
+  B -> B : créer Reservation EN_ATTENTE_PAIEMENT
+  B --> Membre : 201 Created
+  B ->> MQ : PaymentRequested
+  MQ ->> P : PaymentRequested
+  P -> P : simulation du paiement (idempotence)
+  alt paiement réussi
+    P ->> MQ : PaymentSucceeded
+    MQ ->> B : PaymentSucceeded
+    B -> B : réservation CONFIRMEE
+    B ->> MQ : ReservationConfirmed
+    MQ ->> CP : confirmer le blocage
+    MQ ->> CO : notifier le membre
+  else paiement échoué
+    P ->> MQ : PaymentFailed
+    MQ ->> B : PaymentFailed
+    B -> B : réservation ANNULEE
+    B ->> MQ : ReservationCancelled
+    MQ ->> CP : libérer le blocage
+  end
+else plus de places
+  CP --> B : 409 Conflict
+  B --> Membre : 409 Conflict
+else Carpooling indisponible
+  B --> Membre : 503 (circuit breaker), aucune réservation créée
+end
+@enduml

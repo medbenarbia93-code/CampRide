@@ -1,0 +1,21 @@
+@startuml
+!include H.inc
+title Scénario — annulation d'une réservation confirmée
+skinparam sequenceParticipantBackgroundColor #E3EFEA
+skinparam sequenceParticipantBorderColor #2F5D50
+skinparam sequenceLifeLineBorderColor #999999
+actor Membre
+participant "Booking" as B
+queue "RabbitMQ" as MQ
+participant "Carpooling" as CP
+participant "Payment" as P
+participant "Communication" as CO
+Membre -> B : DELETE /api/reservations/{id}
+B -> B : statut ANNULEE + ligne d'historique
+B --> Membre : 204 No Content
+B ->> MQ : ReservationCancelled
+MQ ->> CP : libérer les places du blocage
+MQ ->> P : créer un remboursement du paiement
+P -> P : Remboursement TERMINE\npaiement REMBOURSE
+MQ ->> CO : notifier le membre et le conducteur
+@enduml

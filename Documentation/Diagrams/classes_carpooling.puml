@@ -1,0 +1,71 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title Carpooling Service — MySQL carpooling_db
+
+class Trajet {
+  - id : UUID
+  - conducteurId : UUID  <<réf. User>>
+  - sortieId : UUID  <<réf. Camping, optionnel>>
+  - vehiculeId : UUID
+  - depart : String
+  - destination : String
+  - dateDepart : LocalDateTime
+  - prixParPlace : BigDecimal
+  - placesTotales : int
+  - placesDisponibles : int
+  - statut : StatutTrajet
+}
+class Vehicule {
+  - id : UUID
+  - proprietaireId : UUID  <<réf. User>>
+  - marque : String
+  - modele : String
+  - plaque : String
+  - places : int
+}
+class Etape {
+  - id : UUID
+  - ordre : int
+  - ville : String
+  - heurePassage : LocalDateTime
+}
+class BlocagePlaces {
+  - id : UUID
+  - reservationId : UUID  <<réf. Booking>>
+  - nombrePlaces : int
+  - expireAt : LocalDateTime
+  - statut : StatutBlocage
+}
+enum StatutTrajet {
+  PUBLIE
+  COMPLET
+  TERMINE
+  ANNULE
+}
+enum StatutBlocage {
+  ACTIF
+  CONFIRME
+  LIBERE
+  EXPIRE
+}
+Vehicule "1" -- "*" Trajet : utilise
+Trajet "1" *-- "*" Etape
+Trajet "1" *-- "*" BlocagePlaces
+Trajet ..> StatutTrajet
+BlocagePlaces ..> StatutBlocage
+@enduml

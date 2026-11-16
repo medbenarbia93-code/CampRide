@@ -1,0 +1,62 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title Communication Service — MySQL communication_db
+
+class Conversation {
+  - id : UUID
+  - sortieId : UUID  <<réf. Camping>>
+  - type : TypeConversation
+  - participantIds : List<UUID>
+  - createdAt : LocalDateTime
+}
+class Message {
+  - id : UUID
+  - expediteurId : UUID  <<réf. User>>
+  - contenu : String
+  - statut : StatutMessage
+  - createdAt : LocalDateTime
+}
+class Notification {
+  - id : UUID
+  - destinataireId : UUID  <<réf. User>>
+  - type : TypeNotification
+  - titre : String
+  - contenu : String
+  - lue : boolean
+  - createdAt : LocalDateTime
+}
+enum TypeConversation {
+  GROUPE_SORTIE
+}
+enum StatutMessage {
+  ENVOYE
+  LIVRE
+  SUPPRIME
+}
+enum TypeNotification {
+  RIDE_PUBLISHED
+  RESERVATION_CHANGED
+  OUTING_CHANGED
+  CONTRIBUTION_UPDATED
+  PAYMENT_RESULT
+}
+Conversation "1" *-- "*" Message
+Conversation ..> TypeConversation
+Message ..> StatutMessage
+Notification ..> TypeNotification
+@enduml

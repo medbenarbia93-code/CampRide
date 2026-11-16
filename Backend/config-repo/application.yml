@@ -1,0 +1,6 @@
+# Configuration partagée par tous les services (servie par le Config Server)
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

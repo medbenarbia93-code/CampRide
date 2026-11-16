@@ -1,0 +1,45 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: api-gateway
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8180/realms/campride
+  cloud:
+    gateway:
+      routes:
+        - id: user-service
+          uri: lb://user-service
+          predicates:
+            - Path=/api/utilisateurs/**
+        - id: carpooling-service
+          uri: lb://carpooling-service
+          predicates:
+            - Path=/api/trajets/**,/api/vehicules/**
+        - id: booking-service
+          uri: lb://booking-service
+          predicates:
+            - Path=/api/reservations/**
+        - id: camping-service
+          uri: lb://camping-service
+          predicates:
+            - Path=/api/sorties/**,/api/lieux/**
+        - id: equipment-service
+          uri: lb://equipment-service
+          predicates:
+            - Path=/api/besoins-materiel/**,/api/contributions/**
+        - id: payment-service
+          uri: lb://payment-service
+          predicates:
+            - Path=/api/paiements/**
+        - id: communication-service
+          uri: lb://communication-service
+          predicates:
+            - Path=/api/conversations/**,/api/notifications/**
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka

@@ -1,0 +1,60 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title Payment Service — MySQL payment_db
+
+class Paiement {
+  - id : UUID
+  - reservationId : UUID  <<réf. Booking>>
+  - utilisateurId : UUID  <<réf. User>>
+  - montant : BigDecimal
+  - devise : String
+  - methode : MethodePaiement
+  - referenceTransaction : String
+  - idempotencyKey : String
+  - statut : StatutPaiement
+  - createdAt : LocalDateTime
+}
+class Remboursement {
+  - id : UUID
+  - montant : BigDecimal
+  - motif : String
+  - statut : StatutRemboursement
+  - createdAt : LocalDateTime
+}
+enum StatutPaiement {
+  EN_ATTENTE
+  REUSSI
+  ECHOUE
+  PARTIELLEMENT_REMBOURSE
+  REMBOURSE
+}
+enum StatutRemboursement {
+  EN_ATTENTE
+  TERMINE
+  REFUSE
+}
+enum MethodePaiement {
+  CARTE_SIMULEE
+  SIMULE
+}
+Paiement "1" *-- "*" Remboursement
+Paiement ..> StatutPaiement
+Paiement ..> MethodePaiement
+Remboursement ..> StatutRemboursement
+note bottom of Paiement : Aucun numéro de carte stocké\n(simulation ou sandbox).
+@enduml

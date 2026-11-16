@@ -1,0 +1,65 @@
+@startuml
+!include H.inc
+title CampRide — Diagramme global de cas d'utilisation
+left to right direction
+skinparam actorStyle awesome
+skinparam usecase {
+  BackgroundColor #E3EFEA
+  BorderColor #2F5D50
+}
+skinparam packageBorderColor #2F5D50
+actor "Visiteur" as V
+actor "Membre" as M
+actor "Conducteur" as C
+actor "Organisateur" as O
+actor "Administrateur" as A
+actor "Prestataire de paiement\n(simulé / sandbox)" as P <<système externe>>
+M -|> V
+C -|> M
+O -|> M
+rectangle "Système CampRide" {
+  usecase "Consulter trajets et\nsorties publiques" as U1
+  usecase "Créer un compte" as U2
+  usecase "S'authentifier" as U3
+  usecase "Gérer son profil" as U4
+  usecase "Réserver une place" as U5
+  usecase "Vérifier et bloquer\nles places" as U6
+  usecase "Payer la réservation" as U7
+  usecase "Annuler une réservation" as U8
+  usecase "Rembourser" as U9
+  usecase "Rejoindre / quitter\nune sortie" as U10
+  usecase "Contribuer au matériel" as U11
+  usecase "Échanger des messages" as U12
+  usecase "Consulter ses notifications" as U13
+  usecase "Publier un trajet" as U14
+  usecase "Gérer ses véhicules" as U15
+  usecase "Modifier / annuler\nun trajet" as U16
+  usecase "Créer une sortie camping" as U17
+  usecase "Gérer les inscriptions" as U18
+  usecase "Définir les besoins\nen matériel" as U19
+  usecase "Administrer profils\net rôles" as U20
+  usecase "Suspendre un compte" as U21
+}
+V --> U1
+V --> U2
+V --> U3
+M --> U4
+M --> U5
+M --> U8
+M --> U10
+M --> U11
+M --> U12
+M --> U13
+C --> U14
+C --> U15
+C --> U16
+O --> U17
+O --> U18
+O --> U19
+A --> U20
+A --> U21
+U5 ..> U6 : <<include>>
+U5 ..> U7 : <<include>>
+U8 ..> U9 : <<include>>
+U7 -- P
+@enduml

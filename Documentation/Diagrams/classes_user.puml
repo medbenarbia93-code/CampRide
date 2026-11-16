@@ -1,0 +1,55 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title User Service (commun) — MySQL user_db
+
+class Utilisateur {
+  - id : UUID
+  - keycloakSubject : String
+  - prenom : String
+  - nom : String
+  - email : String
+  - telephone : String
+  - statut : StatutUtilisateur
+  - createdAt : LocalDateTime
+}
+class AttributionRole {
+  - utilisateurId : UUID
+  - roleId : UUID
+  - dateAttribution : LocalDateTime
+}
+class Role {
+  - id : UUID
+  - code : CodeRole
+  - libelle : String
+}
+enum StatutUtilisateur {
+  ACTIF
+  SUSPENDU
+}
+enum CodeRole {
+  MEMBRE
+  CONDUCTEUR
+  ORGANISATEUR
+  ADMINISTRATEUR
+}
+Utilisateur "1" -- "*" AttributionRole
+Role "1" -- "*" AttributionRole
+Utilisateur ..> StatutUtilisateur
+Role ..> CodeRole
+note bottom of Utilisateur : Aucun mot de passe en base :\nl'identité reste dans Keycloak.
+@enduml

@@ -1,0 +1,25 @@
+spring:
+  application:
+    name: communication-service
+  config:
+    import: "optional:configserver:http://localhost:8888"
+  datasource:
+    url: jdbc:mysql://localhost:3306/communication_db?createDatabaseIfNotExist=true&serverTimezone=UTC
+    username: ${MYSQL_USER:campride}
+    password: ${MYSQL_PASSWORD:campride}
+  jpa:
+    hibernate:
+      ddl-auto: update
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8180/realms/campride
+server:
+  port: 8087
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka

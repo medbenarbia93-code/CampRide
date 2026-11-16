@@ -1,0 +1,51 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title Equipment Service — MySQL equipment_db
+
+class BesoinMateriel {
+  - id : UUID
+  - sortieId : UUID  <<réf. Camping>>
+  - nom : String
+  - description : String
+  - quantiteRequise : int
+  - unite : String
+  - statut : StatutBesoin
+}
+class ContributionMateriel {
+  - id : UUID
+  - utilisateurId : UUID  <<réf. User>>
+  - quantiteProposee : int
+  - commentaire : String
+  - statut : StatutContribution
+  - createdAt : LocalDateTime
+}
+enum StatutBesoin {
+  OUVERT
+  COUVERT
+  ANNULE
+}
+enum StatutContribution {
+  PROPOSEE
+  ACCEPTEE
+  RETIREE
+}
+BesoinMateriel "1" *-- "*" ContributionMateriel
+BesoinMateriel ..> StatutBesoin
+ContributionMateriel ..> StatutContribution
+note bottom of BesoinMateriel : Couvert quand la somme des\nquantités acceptées >= quantiteRequise.
+@enduml

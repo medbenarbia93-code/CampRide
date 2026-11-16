@@ -1,0 +1,11 @@
+-- Un schéma par microservice (aucune base partagée)
+CREATE DATABASE IF NOT EXISTS user_db;
+CREATE DATABASE IF NOT EXISTS carpooling_db;
+CREATE DATABASE IF NOT EXISTS booking_db;
+CREATE DATABASE IF NOT EXISTS camping_db;
+CREATE DATABASE IF NOT EXISTS equipment_db;
+CREATE DATABASE IF NOT EXISTS payment_db;
+CREATE DATABASE IF NOT EXISTS communication_db;
+CREATE DATABASE IF NOT EXISTS keycloak_db;
+GRANT ALL PRIVILEGES ON *.* TO 'campride'@'%';
+FLUSH PRIVILEGES;

@@ -1,0 +1,60 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title Camping Service — MySQL camping_db
+
+class SortieCamping {
+  - id : UUID
+  - organisateurId : UUID  <<réf. User>>
+  - titre : String
+  - description : String
+  - dateDebut : LocalDate
+  - dateFin : LocalDate
+  - capaciteMax : int
+  - statut : StatutSortie
+}
+class LieuCamping {
+  - id : UUID
+  - nom : String
+  - region : String
+  - latitude : double
+  - longitude : double
+  - informations : String
+}
+class Participation {
+  - id : UUID
+  - utilisateurId : UUID  <<réf. User>>
+  - dateInscription : LocalDateTime
+  - statut : StatutParticipation
+}
+enum StatutSortie {
+  PLANIFIEE
+  EN_COURS
+  TERMINEE
+  ANNULEE
+}
+enum StatutParticipation {
+  EN_ATTENTE
+  CONFIRMEE
+  REFUSEE
+  ANNULEE
+}
+LieuCamping "1" -- "*" SortieCamping : accueille
+SortieCamping "1" *-- "*" Participation
+SortieCamping ..> StatutSortie
+Participation ..> StatutParticipation
+@enduml

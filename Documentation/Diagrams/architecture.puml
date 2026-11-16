@@ -1,0 +1,68 @@
+@startuml
+!include H.inc
+title CampRide — Architecture globale (microservices, Docker Compose)
+skinparam rectangle {
+  BorderColor #2F5D50
+}
+skinparam database {
+  BackgroundColor #F2F2F2
+  BorderColor #777777
+}
+rectangle "Frontend Angular (SPA)\n:4200" as FE #F5F5F5
+rectangle "Keycloak :8180\nOAuth2 / OIDC, JWT\nrôles MEMBRE, CONDUCTEUR,\nORGANISATEUR, ADMINISTRATEUR" as KC #FFE9E3
+database "MySQL\nkeycloak_db" as KCDB
+rectangle "API Gateway :8080\nSpring Cloud Gateway\nroutage, validation JWT, CORS" as GW #FFF1CC
+rectangle "Eureka Server :8761\ndécouverte de services" as EU #E3EFEA
+rectangle "Config Server :8888" as CS #E3EFEA
+database "config-repo (Git)" as CR
+rectangle "RabbitMQ :5672 / 15672\nexchange topic « campride.events »\nfiles durables + dead-letter queue" as MQ #FFE3EE
+rectangle "Microservices Spring Boot (un conteneur Docker par service)" as MS #FFFFFF {
+  rectangle "User\n:8081\n(commun)" as S1 #E8ECFA
+  rectangle "Carpooling\n:8082" as S2 #FDEEE0
+  rectangle "Booking\n:8083" as S3 #EEE8FA
+  rectangle "Camping\n:8084" as S4 #E3F3E3
+  rectangle "Equipment\n:8085" as S5 #FFF5D6
+  rectangle "Payment\n:8086" as S6 #FBE6EA
+  rectangle "Communication\n:8087\n(techno avancée)" as S7 #E0F2F5
+  database "MySQL\nuser_db" as D1
+  database "MySQL\ncarpooling_db" as D2
+  database "MySQL\nbooking_db" as D3
+  database "MySQL\ncamping_db" as D4
+  database "MySQL\nequipment_db" as D5
+  database "MySQL\npayment_db" as D6
+  database "MySQL\ncommunication_db" as D7
+}
+FE --> GW : REST/JSON + JWT
+FE --> KC : connexion OIDC
+GW --> KC : clés publiques JWK
+KC -- KCDB
+GW --> S1
+GW --> S2
+GW --> S3
+GW --> S4
+GW --> S5
+GW --> S6
+GW --> S7
+S1 -- D1
+S2 -- D2
+S3 -- D3
+S4 -- D4
+S5 -- D5
+S6 -- D6
+S7 -- D7
+GW ..> EU : lb://
+S1 -[hidden]r-> S2
+S2 -[hidden]r-> S3
+S3 -[hidden]r-> S4
+S4 -[hidden]r-> S5
+S5 -[hidden]r-> S6
+S6 -[hidden]r-> S7
+MS ..> EU : enregistrement
+MS ..> CS : configuration
+MS ..> MQ : événements
+CS -- CR
+note bottom of MQ
+  Appels synchrones OpenFeign : Booking→Carpooling, Carpooling→User,
+  Camping→User, Equipment→Camping.
+end note
+@enduml

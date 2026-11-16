@@ -1,0 +1,44 @@
+# Infrastructure de développement : MySQL (un schéma par service), Keycloak, RabbitMQ.
+# Les microservices se lancent depuis leur dossier (mvn spring-boot:run) ; leurs conteneurs seront ajoutés ici.
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: campride-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_USER: campride
+      MYSQL_PASSWORD: campride
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./infra/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      retries: 10
+  keycloak:
+    image: quay.io/keycloak/keycloak:25.0
+    container_name: campride-keycloak
+    command: start-dev
+    environment:
+      KC_DB: mysql
+      KC_DB_URL: jdbc:mysql://mysql:3306/keycloak_db
+      KC_DB_USERNAME: campride
+      KC_DB_PASSWORD: campride
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_HTTP_PORT: 8180
+    ports:
+      - "8180:8180"
+    depends_on:
+      mysql:
+        condition: service_healthy
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: campride-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+volumes:
+  mysql-data:

@@ -1,0 +1,202 @@
+@startuml
+skinparam dpi 140
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 8
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5D50
+  HeaderBackgroundColor #E3EFEA
+  ArrowColor #555555
+}
+skinparam note {
+  BackgroundColor #FFF6DD
+  BorderColor #C9A227
+}
+skinparam defaultFontName Helvetica
+hide empty methods
+title Diagramme de classes global — 7 microservices (références inter-services par identifiant)
+skinparam packageStyle rectangle
+left to right direction
+package "User (commun)" {
+
+class Utilisateur {
+  - id : UUID
+  - keycloakSubject : String
+  - prenom : String
+  - nom : String
+  - email : String
+  - telephone : String
+  - createdAt : LocalDateTime
+}
+class AttributionRole {
+  - utilisateurId : UUID
+  - roleId : UUID
+  - dateAttribution : LocalDateTime
+}
+class Role {
+  - id : UUID
+  - libelle : String
+}
+Utilisateur "1" -- "*" AttributionRole
+Role "1" -- "*" AttributionRole
+}
+package "Carpooling" {
+
+class Trajet {
+  - id : UUID
+  - conducteurId : UUID  <<réf. User>>
+  - sortieId : UUID  <<réf. Camping, optionnel>>
+  - vehiculeId : UUID
+  - depart : String
+  - destination : String
+  - dateDepart : LocalDateTime
+  - prixParPlace : BigDecimal
+  - placesTotales : int
+  - placesDisponibles : int
+}
+class Vehicule {
+  - id : UUID
+  - proprietaireId : UUID  <<réf. User>>
+  - marque : String
+  - modele : String
+  - plaque : String
+  - places : int
+}
+class Etape {
+  - id : UUID
+  - ordre : int
+  - ville : String
+  - heurePassage : LocalDateTime
+}
+class BlocagePlaces {
+  - id : UUID
+  - reservationId : UUID  <<réf. Booking>>
+  - nombrePlaces : int
+  - expireAt : LocalDateTime
+}
+Vehicule "1" -- "*" Trajet : utilise
+Trajet "1" *-- "*" Etape
+Trajet "1" *-- "*" BlocagePlaces
+}
+package "Booking" {
+
+class Reservation {
+  - id : UUID
+  - utilisateurId : UUID  <<réf. User>>
+  - trajetId : UUID  <<réf. Carpooling>>
+  - blocageId : UUID  <<réf. Carpooling>>
+  - nombrePlaces : int
+  - montantTotal : BigDecimal
+  - expirationPaiementAt : LocalDateTime
+  - createdAt : LocalDateTime
+}
+class HistoriqueReservation {
+  - id : UUID
+  - motif : String
+  - dateChangement : LocalDateTime
+}
+Reservation "1" *-- "*" HistoriqueReservation : trace
+}
+package "Camping" {
+
+class SortieCamping {
+  - id : UUID
+  - organisateurId : UUID  <<réf. User>>
+  - titre : String
+  - description : String
+  - dateDebut : LocalDate
+  - dateFin : LocalDate
+  - capaciteMax : int
+}
+class LieuCamping {
+  - id : UUID
+  - nom : String
+  - region : String
+  - latitude : double
+  - longitude : double
+  - informations : String
+}
+class Participation {
+  - id : UUID
+  - utilisateurId : UUID  <<réf. User>>
+  - dateInscription : LocalDateTime
+}
+LieuCamping "1" -- "*" SortieCamping : accueille
+SortieCamping "1" *-- "*" Participation
+}
+package "Equipment" {
+
+class BesoinMateriel {
+  - id : UUID
+  - sortieId : UUID  <<réf. Camping>>
+  - nom : String
+  - description : String
+  - quantiteRequise : int
+  - unite : String
+}
+class ContributionMateriel {
+  - id : UUID
+  - utilisateurId : UUID  <<réf. User>>
+  - quantiteProposee : int
+  - commentaire : String
+  - createdAt : LocalDateTime
+}
+BesoinMateriel "1" *-- "*" ContributionMateriel
+}
+package "Payment" {
+
+class Paiement {
+  - id : UUID
+  - reservationId : UUID  <<réf. Booking>>
+  - utilisateurId : UUID  <<réf. User>>
+  - montant : BigDecimal
+  - devise : String
+  - referenceTransaction : String
+  - idempotencyKey : String
+  - createdAt : LocalDateTime
+}
+class Remboursement {
+  - id : UUID
+  - montant : BigDecimal
+  - motif : String
+  - createdAt : LocalDateTime
+}
+Paiement "1" *-- "*" Remboursement
+}
+package "Communication" {
+
+class Conversation {
+  - id : UUID
+  - sortieId : UUID  <<réf. Camping>>
+  - participantIds : List<UUID>
+  - createdAt : LocalDateTime
+}
+class Message {
+  - id : UUID
+  - expediteurId : UUID  <<réf. User>>
+  - contenu : String
+  - createdAt : LocalDateTime
+}
+class Notification {
+  - id : UUID
+  - destinataireId : UUID  <<réf. User>>
+  - titre : String
+  - contenu : String
+  - lue : boolean
+  - createdAt : LocalDateTime
+}
+Conversation "1" *-- "*" Message
+}
+Trajet ..> Utilisateur : conducteurId
+Reservation ..> Trajet : trajetId
+Reservation ..> Utilisateur : utilisateurId
+Paiement ..> Reservation : reservationId
+SortieCamping ..> Utilisateur : organisateurId
+Participation ..> Utilisateur : utilisateurId
+BesoinMateriel ..> SortieCamping : sortieId
+ContributionMateriel ..> Utilisateur : utilisateurId
+Conversation ..> SortieCamping : sortieId
+Notification ..> Utilisateur : destinataireId
+Trajet ..> SortieCamping : sortieId (optionnel)
+@enduml
