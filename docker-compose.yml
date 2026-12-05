@@ -40,5 +40,27 @@ services:
     ports:
       - "5672:5672"
       - "15672:15672"
+  payment-service:
+    build:
+      context: ./Backend/payment-service
+      dockerfile: Dockerfile
+    image: campride/payment-service:latest
+    container_name: campride-payment-service
+    ports:
+      - "8086:8086"
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: campride
+      MYSQL_PASSWORD: campride
+      RABBITMQ_HOST: rabbitmq
+      KEYCLOAK_ISSUER_URI: http://keycloak:8180/realms/campride
+      EUREKA_ENABLED: "false"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    restart: unless-stopped
 volumes:
   mysql-data:

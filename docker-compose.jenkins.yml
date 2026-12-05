@@ -1,0 +1,25 @@
+services:
+  jenkins:
+    build:
+      context: ./infra/jenkins
+      dockerfile: Dockerfile
+    container_name: campride-jenkins
+    user: root
+    ports:
+      - "8088:8080"
+      - "50000:50000"
+    environment:
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false"
+      CASC_JENKINS_CONFIG: /var/jenkins_home/casc.yaml
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-campride123}
+      GITHUB_REPO_URL: ${GITHUB_REPO_URL:-https://github.com/medbenarbia93-code/CampRide.git}
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - ./infra/jenkins/casc.yaml:/var/jenkins_home/casc.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  jenkins-data:
+
