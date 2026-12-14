@@ -1,25 +1,51 @@
+server:
+  port: 8085
+
 spring:
   application:
     name: communication-service
   config:
-    import: "optional:configserver:http://localhost:8888"
+    import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}"
   datasource:
-    url: jdbc:mysql://localhost:3306/communication_db?createDatabaseIfNotExist=true&serverTimezone=UTC
-    username: ${MYSQL_USER:campride}
-    password: ${MYSQL_PASSWORD:campride}
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/communication_db?createDatabaseIfNotExist=true&serverTimezone=UTC
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:}
   jpa:
+    open-in-view: false
     hibernate:
       ddl-auto: update
   rabbitmq:
-    host: ${RABBITMQ_HOST:localhost}
+    host: ${RABBIT_HOST:localhost}
+    port: ${RABBIT_PORT:5672}
+    username: ${RABBIT_USER:guest}
+    password: ${RABBIT_PASSWORD:guest}
+    listener:
+      simple:
+        default-requeue-rejected: false   # après les tentatives -> dead-letter queue
+        retry:
+          enabled: true
+          max-attempts: 3                 # "DLQ après 3 échecs" (slide 17)
+          initial-interval: 1s
+          multiplier: 2
   security:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
-server:
-  port: 8087
+          issuer-uri: ${KEYCLOAK_ISSUER:http://localhost:8080/realms/campride}
+
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
