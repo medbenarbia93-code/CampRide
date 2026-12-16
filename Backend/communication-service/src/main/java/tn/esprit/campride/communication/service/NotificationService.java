@@ -1,6 +1,7 @@
 package tn.esprit.campride.communication.service;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -22,8 +23,9 @@ import java.util.UUID;
 public class NotificationService {
 
     private final NotificationRepository notifications;
+    private final ApplicationEventPublisher publisher;
 
-    /** Crée une notification par destinataire. */
+    /** Crée une notification par destinataire ; la diffusion SSE a lieu après le commit. */
     @Transactional
     public void notifyUsers(Collection<UUID> userIds, String type, String titre, String contenu,
                             UUID sortieId, UUID eventId) {
@@ -36,6 +38,7 @@ public class NotificationService {
             n.setSortieId(sortieId);
             n.setEventId(eventId);
             notifications.save(n);
+            publisher.publishEvent(new NotificationCreated(userId, NotificationDto.from(n)));
         }
     }
 
