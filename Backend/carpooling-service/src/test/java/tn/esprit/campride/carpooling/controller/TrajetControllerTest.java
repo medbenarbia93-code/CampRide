@@ -1,0 +1,169 @@
+package tn.esprit.campride.carpooling.controller;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import tn.esprit.campride.carpooling.config.SecurityConfig;
+import tn.esprit.campride.carpooling.dto.TrajetResponseDTO;
+import tn.esprit.campride.carpooling.dto.TrajetSearchDTO;
+import tn.esprit.campride.carpooling.dto.TrajetUpdateDTO;
+import tn.esprit.campride.carpooling.enums.StatutTrajet;
+import tn.esprit.campride.carpooling.exception.GlobalExceptionHandler;
+import tn.esprit.campride.carpooling.exception.OperationNonAutoriseeException;
+import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
+import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
+import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
+import tn.esprit.campride.carpooling.service.ITrajetService;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.web.servlet.MockMvc;
+
+@WebMvcTest(TrajetController.class)
+@Import({SecurityConfig.class, GlobalExceptionHandler.class})
+class TrajetControllerTest {
+
+    @Autowired MockMvc mvc;
+    @MockBean ITrajetService service;
+    @MockBean JwtDecoder jwtDecoder;
+
+    private final UUID userId = UUID.randomUUID();
+    private final UUID trajetId = UUID.randomUUID();
+
+    private org.springframework.test.web.servlet.request.RequestPostProcessor auth() {
+        return jwt().jwt(j -> j.subject(userId.toString()));
+    }
+
+    private TrajetResponseDTO response() {
+        TrajetResponseDTO r = new TrajetResponseDTO();
+        r.setId(trajetId);
+        r.setConducteurId(userId);
+        r.setDepart("Tunis");
+        r.setDestination("Tabarka");
+        r.setStatut(StatutTrajet.PUBLIE);
+        return r;
+    }
+
+    private static String validBody() {
+        return """
+                {"vehiculeId":"%s","depart":"Tunis","destination":"Tabarka",
+                 "dateDepart":"%s","prixParPlace":10.5,"placesTotales":3,
+                 "conducteurId":"%s","statut":"ANNULE","placesDisponibles":99}
+                """.formatted(UUID.randomUUID(), java.time.LocalDateTime.now().plusDays(2), UUID.randomUUID());
+    }
+
+    @Test
+    void publierReturns201WithLocationAndUsesJwtSubjectOnly() throws Exception {
+        when(service.publierTrajet(eq(userId), any())).thenReturn(response());
+
+        mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON).content(validBody()))
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Location", org.hamcrest.Matchers.endsWith("/api/trajets/" + trajetId)))
+                .andExpect(jsonPath("$.id").value(trajetId.toString()));
+
+        verify(service).publierTrajet(eq(userId), any()); // body's conducteurId ignored
+    }
+
+    @Test
+    void publierRejectsInvalidBodyWith400() throws Exception {
+        mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.details").isNotEmpty())
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("Exception"))));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void rechercherPassesFiltersAndReturns200() throws Exception {
+        UUID sortie = UUID.randomUUID();
+        when(service.rechercherTrajets(any())).thenReturn(List.of(response()));
+
+        mvc.perform(get("/api/trajets").with(auth())
+                        .param("depart", "Tunis").param("destination", "Tabarka")
+                        .param("date", "2030-05-01").param("places", "2").param("sortieId", sortie.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].depart").value("Tunis"));
+
+        ArgumentCaptor<TrajetSearchDTO> c = ArgumentCaptor.forClass(TrajetSearchDTO.class);
+        verify(service).rechercherTrajets(c.capture());
+        org.assertj.core.api.Assertions.assertThat(c.getValue().getDate()).isEqualTo(java.time.LocalDate.of(2030, 5, 1));
+        org.assertj.core.api.Assertions.assertThat(c.getValue().getPlaces()).isEqualTo(2);
+        org.assertj.core.api.Assertions.assertThat(c.getValue().getSortieId()).isEqualTo(sortie);
+    }
+
+    @Test
+    void rechercherWithMalformedDateReturns400() throws Exception {
+        mvc.perform(get("/api/trajets").with(auth()).param("date", "not-a-date"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void consulterReturns200Or404() throws Exception {
+        when(service.consulterTrajet(trajetId)).thenReturn(response());
+        mvc.perform(get("/api/trajets/{id}", trajetId).with(auth()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.destination").value("Tabarka"));
+
+        UUID missing = UUID.randomUUID();
+        when(service.consulterTrajet(missing)).thenThrow(new TrajetNotFoundException(missing));
+        mvc.perform(get("/api/trajets/{id}", missing).with(auth()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
+    void modifierReturns200AndMapsBusinessErrors() throws Exception {
+        when(service.modifierTrajet(eq(trajetId), eq(userId), any(TrajetUpdateDTO.class))).thenReturn(response());
+        mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"prixParPlace\":20}"))
+                .andExpect(status().isOk());
+
+        doThrow(new OperationNonAutoriseeException("non")).when(service).modifierTrajet(any(), any(), any());
+        mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden());
+
+        doThrow(new TrajetInvalideException("capacite")).when(service).modifierTrajet(any(), any(), any());
+        mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void annulerReturns204WithoutBodyAndConflictOnInvalidState() throws Exception {
+        mvc.perform(delete("/api/trajets/{id}", trajetId).with(auth()))
+                .andExpect(status().isNoContent()).andExpect(content().string(""));
+        verify(service).annulerTrajet(trajetId, userId);
+
+        doThrow(new TrajetStatutInvalideException("deja annule")).when(service).annulerTrajet(any(), any());
+        mvc.perform(delete("/api/trajets/{id}", UUID.randomUUID()).with(auth()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(409));
+    }
+
+    @Test
+    void missingTokenReturns401AndInvalidSubjectReturns401() throws Exception {
+        mvc.perform(get("/api/trajets")).andExpect(status().isUnauthorized());
+        mvc.perform(delete("/api/trajets/{id}", trajetId).with(jwt().jwt(j -> j.subject("not-a-uuid"))))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(service);
+    }
+}

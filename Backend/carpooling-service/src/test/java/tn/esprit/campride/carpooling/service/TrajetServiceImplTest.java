@@ -1,0 +1,350 @@
+package tn.esprit.campride.carpooling.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import tn.esprit.campride.carpooling.dto.EtapeRequestDTO;
+import tn.esprit.campride.carpooling.dto.TrajetRequestDTO;
+import tn.esprit.campride.carpooling.dto.TrajetResponseDTO;
+import tn.esprit.campride.carpooling.dto.TrajetSearchDTO;
+import tn.esprit.campride.carpooling.dto.TrajetUpdateDTO;
+import tn.esprit.campride.carpooling.entity.Etape;
+import tn.esprit.campride.carpooling.entity.Trajet;
+import tn.esprit.campride.carpooling.entity.Vehicule;
+import tn.esprit.campride.carpooling.enums.StatutTrajet;
+import tn.esprit.campride.carpooling.exception.OperationNonAutoriseeException;
+import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
+import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
+import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
+import tn.esprit.campride.carpooling.exception.VehiculeNotFoundException;
+import tn.esprit.campride.carpooling.repository.EtapeRepository;
+import tn.esprit.campride.carpooling.repository.TrajetRepository;
+import tn.esprit.campride.carpooling.repository.VehiculeRepository;
+import jakarta.validation.ConstraintViolationException;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.context.annotation.Import;
+
+@DataJpaTest
+@Import({TrajetServiceImpl.class, ValidationAutoConfiguration.class})
+class TrajetServiceImplTest {
+
+    @Autowired TrajetServiceImpl service;
+    @Autowired TrajetRepository trajetRepository;
+    @Autowired EtapeRepository etapeRepository;
+    @Autowired VehiculeRepository vehiculeRepository;
+
+    private final UUID sortie = UUID.randomUUID();
+    private final LocalDate day = LocalDate.now().plusDays(5);
+    private Vehicule vehicule;
+    private Trajet match;
+
+    @BeforeEach
+    void setUp() {
+        vehicule = new Vehicule();
+        vehicule.setProprietaireId(UUID.randomUUID());
+        vehicule.setMarque("Renault");
+        vehicule.setModele("Clio");
+        vehicule.setPlaque("123 TUN 4567");
+        vehicule.setPlaces(4);
+        vehicule = vehiculeRepository.save(vehicule);
+
+        match = trajet("Tunis", "Tabarka", day.atTime(10, 0), 3, StatutTrajet.PUBLIE, sortie);
+        trajet("Tunis", "Tabarka", day.atTime(8, 0), 1, StatutTrajet.PUBLIE, sortie);       // too few seats
+        trajet("Tunis", "Tabarka", day.atTime(9, 0), 3, StatutTrajet.ANNULE, sortie);       // not PUBLIE
+        trajet("Tunis", "Tabarka", LocalDateTime.now().minusDays(1), 3, StatutTrajet.PUBLIE, sortie); // past
+        trajet("Sfax", "Tabarka", day.atTime(11, 0), 3, StatutTrajet.PUBLIE, null);         // other city
+        trajet("Tunis", "Tabarka", day.plusDays(1).atTime(10, 0), 3, StatutTrajet.PUBLIE, sortie); // other day
+    }
+
+    @Test
+    void combinedFiltersReturnOnlyMatchingUpcomingPublishedTrip() {
+        TrajetSearchDTO f = new TrajetSearchDTO();
+        f.setDepart("TUNIS");
+        f.setDestination("tabarka");
+        f.setDate(day);
+        f.setPlaces(2);
+        f.setSortieId(sortie);
+
+        List<TrajetResponseDTO> result = service.rechercherTrajets(f);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).getId()).isEqualTo(match.getId());
+        assertThat(result.get(0).getVehiculeMarque()).isEqualTo("Renault");
+    }
+
+    @Test
+    void insufficientSeatsYieldsNoResult() {
+        TrajetSearchDTO f = new TrajetSearchDTO();
+        f.setDate(day);
+        f.setPlaces(4);
+
+        assertThat(service.rechercherTrajets(f)).isEmpty();
+    }
+
+    @Test
+    void noFiltersReturnsUpcomingPublishedOrderedByDate() {
+        List<TrajetResponseDTO> result = service.rechercherTrajets(new TrajetSearchDTO());
+
+        assertThat(result).hasSize(4);
+        assertThat(result).extracting(TrajetResponseDTO::getDateDepart).isSorted();
+        assertThat(result).allMatch(t -> t.getStatut() == StatutTrajet.PUBLIE);
+    }
+
+    @Test
+    void consulterTrajetReturnsStopsOrderedByOrdre() {
+        etape(match, 3, "Beja");
+        etape(match, 1, "Bizerte");
+        etape(match, 2, "Mateur");
+
+        TrajetResponseDTO dto = service.consulterTrajet(match.getId());
+
+        assertThat(dto.getEtapes()).extracting("ordre").containsExactly(1, 2, 3);
+        assertThat(dto.getEtapes()).extracting("ville").containsExactly("Bizerte", "Mateur", "Beja");
+    }
+
+    @Test
+    void consulterTrajetThrowsWhenMissing() {
+        UUID missing = UUID.randomUUID();
+        assertThatThrownBy(() -> service.consulterTrajet(missing))
+                .isInstanceOf(TrajetNotFoundException.class);
+    }
+
+    // ---------- Phase 3C ----------
+
+    @Test
+    void publierTrajetCreatesPublishedTripWithOrderedStops() {
+        UUID driver = vehicule.getProprietaireId();
+        TrajetRequestDTO req = publication(vehicule.getId(), 3);
+        req.setSortieId(sortie);
+        req.getEtapes().add(stop(2, "Beja", 2));
+        req.getEtapes().add(stop(1, "Bizerte", 1));
+
+        TrajetResponseDTO r = service.publierTrajet(driver, req);
+
+        assertThat(r.getId()).isNotNull();
+        assertThat(r.getConducteurId()).isEqualTo(driver);
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.PUBLIE);
+        assertThat(r.getPlacesTotales()).isEqualTo(3);
+        assertThat(r.getPlacesDisponibles()).isEqualTo(3);
+        assertThat(r.getSortieId()).isEqualTo(sortie);
+        assertThat(r.getEtapes()).extracting("ville").containsExactly("Bizerte", "Beja");
+        assertThat(trajetRepository.findById(r.getId())).isPresent();
+        assertThat(etapeRepository.findByTrajetIdOrderByOrdreAsc(r.getId())).hasSize(2);
+    }
+
+    @Test
+    void publierTrajetRejectsInvalidInput() {
+        UUID driver = vehicule.getProprietaireId();
+
+        assertThatThrownBy(() -> service.publierTrajet(UUID.randomUUID(), publication(vehicule.getId(), 2)))
+                .isInstanceOf(OperationNonAutoriseeException.class);
+        assertThatThrownBy(() -> service.publierTrajet(driver, publication(UUID.randomUUID(), 2)))
+                .isInstanceOf(VehiculeNotFoundException.class);
+        assertThatThrownBy(() -> service.publierTrajet(driver, publication(vehicule.getId(), 5)))
+                .isInstanceOf(TrajetInvalideException.class);
+
+        TrajetRequestDTO sameCity = publication(vehicule.getId(), 2);
+        sameCity.setDestination(" tunis ");
+        assertThatThrownBy(() -> service.publierTrajet(driver, sameCity)).isInstanceOf(TrajetInvalideException.class);
+
+        TrajetRequestDTO past = publication(vehicule.getId(), 2);
+        past.setDateDepart(LocalDateTime.now().minusHours(1));
+        assertThatThrownBy(() -> service.publierTrajet(driver, past)).isInstanceOf(ConstraintViolationException.class);
+
+        TrajetRequestDTO negative = publication(vehicule.getId(), 2);
+        negative.setPrixParPlace(new BigDecimal("-1"));
+        assertThatThrownBy(() -> service.publierTrajet(driver, negative)).isInstanceOf(ConstraintViolationException.class);
+
+        TrajetRequestDTO noSeats = publication(vehicule.getId(), 0);
+        assertThatThrownBy(() -> service.publierTrajet(driver, noSeats)).isInstanceOf(ConstraintViolationException.class);
+
+        TrajetRequestDTO badStops = publication(vehicule.getId(), 2);
+        badStops.getEtapes().add(stop(1, "Bizerte", 3));
+        badStops.getEtapes().add(stop(2, "Beja", 2)); // earlier than stop 1
+        assertThatThrownBy(() -> service.publierTrajet(driver, badStops)).isInstanceOf(TrajetInvalideException.class);
+
+        TrajetRequestDTO dupStops = publication(vehicule.getId(), 2);
+        dupStops.getEtapes().add(stop(1, "Bizerte", 1));
+        dupStops.getEtapes().add(stop(1, "Beja", 2));
+        assertThatThrownBy(() -> service.publierTrajet(driver, dupStops)).isInstanceOf(TrajetInvalideException.class);
+    }
+
+    @Test
+    void modifierTrajetPartialUpdatePreservesOmittedFields() {
+        Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        TrajetUpdateDTO upd = new TrajetUpdateDTO();
+        upd.setPrixParPlace(new BigDecimal("20.00"));
+
+        TrajetResponseDTO r = service.modifierTrajet(t.getId(), vehicule.getProprietaireId(), upd);
+
+        assertThat(r.getPrixParPlace()).isEqualByComparingTo("20.00");
+        assertThat(r.getDepart()).isEqualTo("Tunis");
+        assertThat(r.getDestination()).isEqualTo("Tabarka");
+        assertThat(r.getDateDepart()).isEqualTo(t.getDateDepart());
+        assertThat(r.getPlacesTotales()).isEqualTo(4);
+        assertThat(r.getPlacesDisponibles()).isEqualTo(4);
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.PUBLIE);
+    }
+
+    @Test
+    void modifierTrajetRejectsDepartureThatInvalidatesExistingStops() {
+        Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        etape(t, 1, "Beja");   // +1h
+        etape(t, 2, "Jendouba"); // +2h
+        UUID driver = vehicule.getProprietaireId();
+
+        TrajetUpdateDTO later = new TrajetUpdateDTO();
+        later.setDateDepart(t.getDateDepart().plusMinutes(90));
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, later))
+                .isInstanceOf(TrajetInvalideException.class);
+
+        TrajetUpdateDTO earlier = new TrajetUpdateDTO();
+        LocalDateTime expected = t.getDateDepart().minusHours(1);
+        earlier.setDateDepart(expected);
+        assertThat(service.modifierTrajet(t.getId(), driver, earlier).getDateDepart()).isEqualTo(expected);
+    }
+
+    @Test
+    void modifierTrajetPreservesOccupiedSeatsAndRecalculatesStatus() {
+        Trajet t = owned(4, 1, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3)); // 3 occupied
+        UUID driver = vehicule.getProprietaireId();
+
+        TrajetUpdateDTO shrink = new TrajetUpdateDTO();
+        shrink.setPlacesTotales(3);
+        TrajetResponseDTO full = service.modifierTrajet(t.getId(), driver, shrink);
+        assertThat(full.getPlacesDisponibles()).isZero();
+        assertThat(full.getStatut()).isEqualTo(StatutTrajet.COMPLET);
+
+        TrajetUpdateDTO grow = new TrajetUpdateDTO();
+        grow.setPlacesTotales(4);
+        TrajetResponseDTO open = service.modifierTrajet(t.getId(), driver, grow);
+        assertThat(open.getPlacesDisponibles()).isEqualTo(1);
+        assertThat(open.getStatut()).isEqualTo(StatutTrajet.PUBLIE);
+
+        TrajetUpdateDTO tooSmall = new TrajetUpdateDTO();
+        tooSmall.setPlacesTotales(2);
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, tooSmall))
+                .isInstanceOf(TrajetInvalideException.class);
+
+        TrajetUpdateDTO tooBig = new TrajetUpdateDTO();
+        tooBig.setPlacesTotales(5);
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, tooBig))
+                .isInstanceOf(TrajetInvalideException.class);
+    }
+
+    @Test
+    void modifierTrajetRejectsForeignDriverVehicleAndNonModifiableTrips() {
+        UUID driver = vehicule.getProprietaireId();
+        Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        TrajetUpdateDTO upd = new TrajetUpdateDTO();
+        upd.setPrixParPlace(BigDecimal.TEN);
+
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), UUID.randomUUID(), upd))
+                .isInstanceOf(OperationNonAutoriseeException.class);
+        assertThatThrownBy(() -> service.modifierTrajet(UUID.randomUUID(), driver, upd))
+                .isInstanceOf(TrajetNotFoundException.class);
+
+        Vehicule foreign = new Vehicule();
+        foreign.setProprietaireId(UUID.randomUUID());
+        foreign.setMarque("Kia");
+        foreign.setModele("Rio");
+        foreign.setPlaque("X");
+        foreign.setPlaces(5);
+        foreign = vehiculeRepository.save(foreign);
+        TrajetUpdateDTO swap = new TrajetUpdateDTO();
+        swap.setVehiculeId(foreign.getId());
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, swap))
+                .isInstanceOf(OperationNonAutoriseeException.class);
+
+        Trajet cancelled = owned(4, 4, StatutTrajet.ANNULE, LocalDateTime.now().plusDays(3));
+        Trajet done = owned(4, 4, StatutTrajet.TERMINE, LocalDateTime.now().plusDays(3));
+        Trajet departed = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().minusHours(1));
+        for (Trajet bad : List.of(cancelled, done, departed)) {
+            assertThatThrownBy(() -> service.modifierTrajet(bad.getId(), driver, upd))
+                    .isInstanceOf(TrajetStatutInvalideException.class);
+        }
+    }
+
+    @Test
+    void annulerTrajetSetsStatusWithoutDeletingAndRejectsInvalidCases() {
+        UUID driver = vehicule.getProprietaireId();
+        Trajet t = owned(4, 2, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+
+        assertThatThrownBy(() -> service.annulerTrajet(t.getId(), UUID.randomUUID()))
+                .isInstanceOf(OperationNonAutoriseeException.class);
+
+        TrajetResponseDTO r = service.annulerTrajet(t.getId(), driver);
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.ANNULE);
+        assertThat(trajetRepository.findById(t.getId())).get()
+                .extracting(Trajet::getStatut).isEqualTo(StatutTrajet.ANNULE);
+
+        assertThatThrownBy(() -> service.annulerTrajet(t.getId(), driver))
+                .isInstanceOf(TrajetStatutInvalideException.class);
+
+        Trajet done = owned(4, 4, StatutTrajet.TERMINE, LocalDateTime.now().plusDays(3));
+        Trajet departed = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().minusHours(1));
+        assertThatThrownBy(() -> service.annulerTrajet(done.getId(), driver))
+                .isInstanceOf(TrajetStatutInvalideException.class);
+        assertThatThrownBy(() -> service.annulerTrajet(departed.getId(), driver))
+                .isInstanceOf(TrajetStatutInvalideException.class);
+    }
+
+    private Trajet owned(int total, int dispo, StatutTrajet statut, LocalDateTime date) {
+        Trajet t = trajet("Tunis", "Tabarka", date, dispo, statut, null);
+        t.setConducteurId(vehicule.getProprietaireId());
+        t.setPlacesTotales(total);
+        return trajetRepository.save(t);
+    }
+
+    private TrajetRequestDTO publication(UUID vehiculeId, int places) {
+        TrajetRequestDTO d = new TrajetRequestDTO();
+        d.setVehiculeId(vehiculeId);
+        d.setDepart(" Tunis ");
+        d.setDestination("Tabarka");
+        d.setDateDepart(LocalDateTime.now().plusDays(2));
+        d.setPrixParPlace(new BigDecimal("15.00"));
+        d.setPlacesTotales(places);
+        return d;
+    }
+
+    private EtapeRequestDTO stop(int ordre, String ville, int hoursAfterDeparture) {
+        EtapeRequestDTO e = new EtapeRequestDTO();
+        e.setOrdre(ordre);
+        e.setVille(ville);
+        e.setHeurePassage(LocalDateTime.now().plusDays(2).plusHours(hoursAfterDeparture));
+        return e;
+    }
+
+    private Trajet trajet(String depart, String dest, LocalDateTime date, int dispo, StatutTrajet statut, UUID sortieId) {
+        Trajet t = new Trajet();
+        t.setConducteurId(UUID.randomUUID());
+        t.setSortieId(sortieId);
+        t.setVehicule(vehicule);
+        t.setDepart(depart);
+        t.setDestination(dest);
+        t.setDateDepart(date);
+        t.setPrixParPlace(new BigDecimal("12.50"));
+        t.setPlacesTotales(4);
+        t.setPlacesDisponibles(dispo);
+        t.setStatut(statut);
+        return trajetRepository.save(t);
+    }
+
+    private void etape(Trajet t, int ordre, String ville) {
+        Etape e = new Etape();
+        e.setTrajet(t);
+        e.setOrdre(ordre);
+        e.setVille(ville);
+        e.setHeurePassage(t.getDateDepart().plusHours(ordre));
+        etapeRepository.save(e);
+    }
+}

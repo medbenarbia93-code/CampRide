@@ -1,0 +1,51 @@
+package tn.esprit.campride.carpooling.entity;
+
+import tn.esprit.campride.carpooling.enums.StatutBlocage;
+import jakarta.persistence.*;
+import jakarta.validation.constraints.*;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "blocage_places")
+public class BlocagePlaces {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @NotNull
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "trajet_id", nullable = false)
+    private Trajet trajet;
+
+    @NotNull
+    @Column(nullable = false)
+    private UUID reservationId;
+
+    @Min(1)
+    @Column(nullable = false)
+    private int nombrePlaces;
+
+    @NotNull
+    @Column(nullable = false)
+    private LocalDateTime expireAt;
+
+    @NotNull
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private StatutBlocage statut;
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public Trajet getTrajet() { return trajet; }
+    public void setTrajet(Trajet trajet) { this.trajet = trajet; }
+    public UUID getReservationId() { return reservationId; }
+    public void setReservationId(UUID reservationId) { this.reservationId = reservationId; }
+    public int getNombrePlaces() { return nombrePlaces; }
+    public void setNombrePlaces(int nombrePlaces) { this.nombrePlaces = nombrePlaces; }
+    public LocalDateTime getExpireAt() { return expireAt; }
+    public void setExpireAt(LocalDateTime expireAt) { this.expireAt = expireAt; }
+    public StatutBlocage getStatut() { return statut; }
+    public void setStatut(StatutBlocage statut) { this.statut = statut; }
+}
