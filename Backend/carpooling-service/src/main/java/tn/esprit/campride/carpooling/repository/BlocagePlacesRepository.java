@@ -19,6 +19,12 @@ public interface BlocagePlacesRepository extends JpaRepository<BlocagePlaces, UU
 
     Optional<BlocagePlaces> findByReservationId(UUID reservationId);
 
+    /** Locking read (sees the latest committed state); the trip row must already be locked. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "5000"))
+    @Query("select b from BlocagePlaces b where b.reservationId = :reservationId")
+    Optional<BlocagePlaces> findByReservationIdForUpdate(@Param("reservationId") UUID reservationId);
+
     /** Candidate trips (keyset-paginated, ascending id) with due holds; read without locks. */
     @Query("select distinct b.trajet.id from BlocagePlaces b where b.statut = :statut and b.expireAt <= :now "
             + "and b.trajet.id > :after order by b.trajet.id")

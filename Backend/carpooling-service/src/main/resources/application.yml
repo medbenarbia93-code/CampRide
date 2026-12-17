@@ -21,6 +21,17 @@ spring:
             read-timeout: 3000
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        # a failed message is never requeued: after 3 attempts in total it is rejected and dead-lettered
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 5s
   security:
     oauth2:
       resourceserver:
