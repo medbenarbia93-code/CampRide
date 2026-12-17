@@ -42,17 +42,19 @@ public class TrajetServiceImpl implements ITrajetService {
     private final EtapeRepository etapeRepository;
     private final VehiculeRepository vehiculeRepository;
     private final DriverVerificationService driverVerificationService;
+    private final OutboxService outboxService;
     private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
 
     public TrajetServiceImpl(TrajetRepository trajetRepository, EtapeRepository etapeRepository,
                              VehiculeRepository vehiculeRepository,
-                             DriverVerificationService driverVerificationService,
+                             DriverVerificationService driverVerificationService, OutboxService outboxService,
                              PlatformTransactionManager transactionManager) {
         this.readTx = new TransactionTemplate(transactionManager);
         this.readTx.setReadOnly(true);
         this.writeTx = new TransactionTemplate(transactionManager);
         this.driverVerificationService = driverVerificationService;
+        this.outboxService = outboxService;
         this.trajetRepository = trajetRepository;
         this.etapeRepository = etapeRepository;
         this.vehiculeRepository = vehiculeRepository;
@@ -161,6 +163,7 @@ public class TrajetServiceImpl implements ITrajetService {
             etape.setHeurePassage(e.getHeurePassage());
             etapeRepository.save(etape);
         }
+        outboxService.enregistrerRidePublished(t); // same transaction: stored only if the trip is
         return toDetailDto(t);
     }
 
@@ -215,7 +218,9 @@ public class TrajetServiceImpl implements ITrajetService {
     public TrajetResponseDTO annulerTrajet(UUID id, UUID conducteurId) {
         Trajet t = loadModifiable(id, conducteurId);
         t.setStatut(StatutTrajet.ANNULE);
-        return toDetailDto(trajetRepository.save(t));
+        t = trajetRepository.save(t);
+        outboxService.enregistrerRideCancelled(t); // loadModifiable already refuses a second cancellation
+        return toDetailDto(t);
     }
 
     private Trajet loadModifiable(UUID id, UUID conducteurId) {

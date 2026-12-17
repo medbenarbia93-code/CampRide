@@ -18,6 +18,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import tn.esprit.campride.carpooling.config.ClockConfig;
+import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -29,7 +31,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /** Runs without a surrounding test transaction, as in production, and cleans up what it commits. */
 @DataJpaTest
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({TrajetServiceImpl.class, ValidationAutoConfiguration.class})
+@Import({TrajetServiceImpl.class, OutboxService.class, ClockConfig.class, JacksonAutoConfiguration.class,
+        ValidationAutoConfiguration.class})
 class TrajetPublicationTransactionTest {
 
     @Autowired TrajetServiceImpl service;

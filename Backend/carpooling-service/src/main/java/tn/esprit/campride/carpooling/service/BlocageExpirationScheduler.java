@@ -5,11 +5,14 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /** Periodically releases expired seat holds, trip by trip, in bounded batches. Not transactional itself. */
 @Component
+@ConditionalOnProperty(prefix = "carpooling.blocages.expiration", name = "enabled", havingValue = "true",
+        matchIfMissing = true)
 public class BlocageExpirationScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(BlocageExpirationScheduler.class);

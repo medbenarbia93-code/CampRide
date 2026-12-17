@@ -21,6 +21,10 @@ spring:
             read-timeout: 3000
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
     listener:
       simple:
         acknowledge-mode: auto
@@ -67,3 +71,13 @@ carpooling:
       enabled: true
       fixed-delay: PT30S   # ISO-8601 duration between two runs
       batch-size: 100
+  outbox:
+    confirm-timeout: PT5S
+    claim-timeout: PT2M
+    retry:
+      initial-delay: PT5S
+      max-delay: PT15M
+    publisher:
+      enabled: true
+      fixed-delay: PT5S
+      batch-size: 50
