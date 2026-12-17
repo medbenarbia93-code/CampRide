@@ -3,8 +3,8 @@ package tn.esprit.campride.carpooling.service;
 import tn.esprit.campride.carpooling.messaging.OutboxMessagePublisher;
 import tn.esprit.campride.carpooling.messaging.OutboxMessagePublisher.PublicationException;
 import tn.esprit.campride.carpooling.service.OutboxService.MessageSortant;
-import java.util.List;
-import java.util.UUID;
+import tn.esprit.campride.carpooling.service.OutboxService.Reclamation;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,8 +13,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Dispatches outbox events in bounded batches. It is not transactional: claiming and completing are short
- * transactions in {@link OutboxService}, and the broker call happens between them. Disabling it
+ * Dispatches outbox events one claim at a time. It is not transactional: claiming, verifying and completing are
+ * short transactions in {@link OutboxService}, and the broker call happens between them, outside any transaction. Disabling it
  * (carpooling.outbox.publisher.enabled=false) stops dispatch only; events keep being stored.
  */
 @Component
@@ -51,30 +51,37 @@ public class OutboxScheduler {
         }
     }
 
-    /** Repeats bounded batches until nothing more is dispatchable (failed events are backed off, so it ends). */
+    /**
+     * Claims and dispatches one event at a time until nothing more is dispatchable (failed events are backed
+     * off, so it ends). Each event is claimed right before it is sent and its ownership is re-verified just
+     * before the broker call; results are applied only with the claim's own token.
+     */
     public Bilan executer() {
-        String worker = UUID.randomUUID().toString();
         int envoyes = 0;
         int echecs = 0;
         while (true) {
-            List<MessageSortant> lot = outboxService.reclamer(worker, batchSize);
-            for (MessageSortant m : lot) {
-                try {
-                    publisher.publier(m);
-                } catch (PublicationException | RuntimeException e) {
-                    echecs++;
-                    log.warn("Publication de l'evenement {} ({}) echouee, tentative {} : {}",
-                            m.eventId(), m.eventType(), m.attempts(), e.getMessage());
-                    outboxService.marquerEchec(m.id(), worker, m.attempts(), e.toString());
-                    continue;
-                }
-                // a failure here leaves the claim to expire; the event is then re-sent with the same eventId
-                if (outboxService.marquerEnvoye(m.id(), worker)) {
-                    envoyes++;
-                }
-            }
-            if (lot.size() < batchSize) {
+            Optional<Reclamation> next = outboxService.reclamerSuivant(batchSize);
+            if (next.isEmpty()) {
                 return new Bilan(envoyes, echecs);
+            }
+            Reclamation r = next.get();
+            MessageSortant m = r.message();
+            if (!outboxService.reclamationValide(m.id(), r.jeton())) {
+                log.warn("Evenement {} : reclamation perdue avant publication, abandon", m.eventId());
+                continue; // another worker owns it now (or the claim lapsed and it is simply claimable again)
+            }
+            try {
+                publisher.publier(m);
+            } catch (PublicationException | RuntimeException e) {
+                echecs++;
+                log.warn("Publication de l'evenement {} ({}) echouee, tentative {} : {}",
+                        m.eventId(), m.eventType(), m.attempts(), e.getMessage());
+                outboxService.marquerEchec(m.id(), r.jeton(), m.attempts(), e.toString());
+                continue;
+            }
+            // a lost claim here means the event may be re-sent with the same eventId (at-least-once)
+            if (outboxService.marquerEnvoye(m.id(), r.jeton())) {
+                envoyes++;
             }
         }
     }

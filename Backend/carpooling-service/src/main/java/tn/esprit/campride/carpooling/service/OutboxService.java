@@ -12,8 +12,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -92,34 +91,54 @@ public class OutboxService {
         repository.saveAndFlush(o);
     }
 
-    /** Claims up to {@code limit} dispatchable events; abandoned claims older than the timeout are retaken. */
+    /**
+     * A claim on one event. The token is unique per claim attempt and is the only proof of ownership: a worker
+     * whose claim expired and was retaken holds a token that no longer matches, so its late results are ignored.
+     */
+    public record Reclamation(MessageSortant message, String jeton) {
+    }
+
+    /**
+     * Atomically claims the next dispatchable event, one at a time and immediately before it is processed, so a
+     * claim never ages while earlier events of a batch are still being sent. Abandoned claims (older than the
+     * timeout) are retaken. The earliest unsent event of a trip, backed off or claimed, blocks its successors.
+     *
+     * @param candidats how many dispatchable ids to look at, to get past candidates lost to a competing worker
+     */
     @Transactional
-    public List<MessageSortant> reclamer(String worker, int limit) {
+    public Optional<Reclamation> reclamerSuivant(int candidats) {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime expiry = now.minus(claimTimeout);
-        List<MessageSortant> claimed = new ArrayList<>();
-        for (Long id : repository.findClaimable(StatutOutbox.EN_ATTENTE, now, expiry, PageRequest.of(0, limit))) {
-            if (repository.claim(id, worker, now, expiry, StatutOutbox.EN_ATTENTE) == 1) {
+        for (Long id : repository.findClaimable(StatutOutbox.EN_ATTENTE, now, expiry,
+                PageRequest.of(0, Math.max(1, candidats)))) {
+            String jeton = UUID.randomUUID().toString();
+            if (repository.claim(id, jeton, now, expiry, StatutOutbox.EN_ATTENTE) == 1) {
                 OutboxEvent o = repository.findById(id).orElseThrow();
-                claimed.add(new MessageSortant(o.getId(), o.getEventId(), o.getEventType(), o.getRoutingKey(),
-                        o.getPayload(), o.getAttempts()));
+                return Optional.of(new Reclamation(new MessageSortant(o.getId(), o.getEventId(), o.getEventType(),
+                        o.getRoutingKey(), o.getPayload(), o.getAttempts()), jeton));
             }
         }
-        return claimed;
+        return Optional.empty();
+    }
+
+    /** True while the token still owns the event and the claim has not timed out; checked just before sending. */
+    public boolean reclamationValide(Long id, String jeton) {
+        LocalDateTime expiry = LocalDateTime.now(clock).minus(claimTimeout);
+        return repository.isClaimValid(id, jeton, StatutOutbox.EN_ATTENTE, expiry);
     }
 
     /** @return false when the claim was lost (timed out and retaken), in which case nothing is changed */
     @Transactional
-    public boolean marquerEnvoye(Long id, String worker) {
-        return repository.markSent(id, worker, LocalDateTime.now(clock), StatutOutbox.ENVOYE,
+    public boolean marquerEnvoye(Long id, String jeton) {
+        return repository.markSent(id, jeton, LocalDateTime.now(clock), StatutOutbox.ENVOYE,
                 StatutOutbox.EN_ATTENTE) == 1;
     }
 
-    /** Releases the claim and schedules the next attempt with capped exponential backoff. */
+    /** Releases the claim and schedules the next attempt with capped exponential backoff (owner only). */
     @Transactional
-    public boolean marquerEchec(Long id, String worker, int attempts, String erreur) {
+    public boolean marquerEchec(Long id, String jeton, int attempts, String erreur) {
         String error = erreur == null ? null : erreur.substring(0, Math.min(erreur.length(), MAX_ERROR_LENGTH));
-        return repository.markFailed(id, worker, LocalDateTime.now(clock).plus(delaiAvantNouvelEssai(attempts)),
+        return repository.markFailed(id, jeton, LocalDateTime.now(clock).plus(delaiAvantNouvelEssai(attempts)),
                 error, StatutOutbox.EN_ATTENTE) == 1;
     }
 

@@ -40,9 +40,7 @@ class OutboxConcurrencyTest {
         repository.deleteAll();
     }
 
-    @Test
-    void concurrentWorkers_claimEachEventExactlyOnce() throws Exception {
-        int events = 12;
+    private void store(int events) {
         for (int i = 0; i < events; i++) {
             OutboxEvent o = new OutboxEvent();
             o.setEventId(UUID.randomUUID());
@@ -55,6 +53,43 @@ class OutboxConcurrencyTest {
             o.setNextAttemptAt(java.time.LocalDateTime.now().minusMinutes(1));
             repository.save(o);
         }
+    }
+
+    @Test
+    void twoWorkersCompetingForTheSameEvent_exactlyOneWins() throws Exception {
+        store(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            List<Future<Boolean>> futures = new ArrayList<>();
+            for (int w = 0; w < 2; w++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return service.reclamerSuivant(5).isPresent();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            long winners = 0;
+            for (Future<Boolean> f : futures) {
+                winners += f.get(30, TimeUnit.SECONDS) ? 1 : 0;
+            }
+            assertThat(winners).isEqualTo(1);
+            assertThat(repository.findAll()).singleElement().satisfies(o -> {
+                assertThat(o.getAttempts()).isEqualTo(1);
+                assertThat(o.getClaimedBy()).isNotNull();
+            });
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentWorkers_claimEachEventExactlyOnce() throws Exception {
+        int events = 12;
+        store(events);
 
         int workers = 4;
         ExecutorService pool = Executors.newFixedThreadPool(workers);
@@ -63,13 +98,12 @@ class OutboxConcurrencyTest {
         try {
             List<Future<List<MessageSortant>>> futures = new ArrayList<>();
             for (int w = 0; w < workers; w++) {
-                String worker = "worker-" + w;
                 Callable<List<MessageSortant>> task = () -> {
                     ready.countDown();
                     go.await();
                     List<MessageSortant> mine = new ArrayList<>();
-                    for (int i = 0; i < 6; i++) { // claim in small bounded batches until exhausted
-                        mine.addAll(service.reclamer(worker, 3));
+                    for (int i = 0; i < events; i++) { // claim one at a time until exhausted
+                        service.reclamerSuivant(3).ifPresent(r -> mine.add(r.message()));
                     }
                     return mine;
                 };

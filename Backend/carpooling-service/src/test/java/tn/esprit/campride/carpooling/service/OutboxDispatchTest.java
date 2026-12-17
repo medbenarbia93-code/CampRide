@@ -17,6 +17,7 @@ import tn.esprit.campride.carpooling.messaging.OutboxMessagePublisher;
 import tn.esprit.campride.carpooling.messaging.OutboxMessagePublisher.PublicationException;
 import tn.esprit.campride.carpooling.repository.OutboxEventRepository;
 import tn.esprit.campride.carpooling.service.OutboxService.MessageSortant;
+import tn.esprit.campride.carpooling.service.OutboxService.Reclamation;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -25,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -173,14 +175,17 @@ class OutboxDispatchTest {
     }
 
     @Test
-    void differentTripsAreClaimedTogether_sameTripOneAtATime() {
+    void differentTripsAreClaimedIndependently_sameTripOneAtATime() {
         UUID trip = UUID.randomUUID();
         publish(trip);
         service.enregistrerRideCancelled(trip(trip));
         publish(UUID.randomUUID());
 
-        List<MessageSortant> claimed = service.reclamer("w1", 10);
+        List<MessageSortant> claimed = new ArrayList<>();
+        service.reclamerSuivant(10).ifPresent(r -> claimed.add(r.message()));
+        service.reclamerSuivant(10).ifPresent(r -> claimed.add(r.message()));
 
+        assertThat(service.reclamerSuivant(10)).isEmpty(); // the cancellation waits behind its trip's publication
         assertThat(claimed).hasSize(2);
         assertThat(claimed).extracting(MessageSortant::eventType).containsOnly("RidePublished");
     }
@@ -189,32 +194,169 @@ class OutboxDispatchTest {
     void claimedEvents_areNotClaimableByAnotherWorker_untilTheClaimTimesOut() {
         OutboxEvent e = publish(UUID.randomUUID());
 
-        assertThat(service.reclamer("w1", 10)).hasSize(1);
-        assertThat(service.reclamer("w2", 10)).isEmpty();
+        Reclamation w1 = service.reclamerSuivant(10).orElseThrow();
+        assertThat(service.reclamerSuivant(10)).isEmpty();
 
         clock.advance(Duration.ofMinutes(3)); // worker w1 died holding the claim
-        List<MessageSortant> retaken = service.reclamer("w2", 10);
-        assertThat(retaken).singleElement().satisfies(m -> {
-            assertThat(m.eventId()).isEqualTo(e.getEventId());
-            assertThat(m.attempts()).isEqualTo(2);
-        });
+        Reclamation w2 = service.reclamerSuivant(10).orElseThrow();
+        assertThat(w2.message().eventId()).isEqualTo(e.getEventId());
+        assertThat(w2.message().attempts()).isEqualTo(2);
+        assertThat(w2.jeton()).isNotEqualTo(w1.jeton()); // a fresh token per claim attempt
 
         // the original worker finishing late can neither complete nor fail the event it lost
-        assertThat(service.marquerEnvoye(e.getId(), "w1")).isFalse();
-        assertThat(service.marquerEchec(e.getId(), "w1", 1, "late")).isFalse();
+        assertThat(service.marquerEnvoye(e.getId(), w1.jeton())).isFalse();
+        assertThat(service.marquerEchec(e.getId(), w1.jeton(), 1, "late")).isFalse();
         assertThat(reload(e).getStatut()).isEqualTo(StatutOutbox.EN_ATTENTE);
-        assertThat(service.marquerEnvoye(e.getId(), "w2")).isTrue();
+        assertThat(service.marquerEnvoye(e.getId(), w2.jeton())).isTrue();
     }
 
     @Test
-    void batchSize_boundsEachClaim() {
+    void eachClaimTakesExactlyOneEvent() {
         for (int i = 0; i < 5; i++) {
             publish(UUID.randomUUID());
         }
 
-        assertThat(service.reclamer("w1", 2)).hasSize(2);
-        assertThat(service.reclamer("w1", 2)).hasSize(2);
-        assertThat(service.reclamer("w1", 2)).hasSize(1);
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ids.add(service.reclamerSuivant(2).orElseThrow().message().id());
+        }
+        assertThat(ids).doesNotHaveDuplicates();
+        assertThat(service.reclamerSuivant(2)).isEmpty();
+    }
+
+    @Test
+    void claimExpiringBeforePublication_isDetected_andNeverPublishedWithTheStaleToken() throws Exception {
+        OutboxEvent e = publish(UUID.randomUUID());
+        OutboxService spied = org.mockito.Mockito.spy(service);
+        AtomicBoolean first = new AtomicBoolean(true);
+        org.mockito.Mockito.doAnswer(inv -> {
+            Object claim = inv.callRealMethod();
+            if (first.getAndSet(false)) {
+                clock.advance(Duration.ofMinutes(3)); // the claim times out between claiming and sending
+            }
+            return claim;
+        }).when(spied).reclamerSuivant(org.mockito.ArgumentMatchers.anyInt());
+        OutboxScheduler slow = new OutboxScheduler(spied, publisher, 10);
+
+        assertThat(slow.executer()).isEqualTo(new OutboxScheduler.Bilan(1, 0));
+
+        verify(publisher, times(1)).publier(any()); // only the second, valid claim reached the broker
+        OutboxEvent r = reload(e);
+        assertThat(r.getStatut()).isEqualTo(StatutOutbox.ENVOYE);
+        assertThat(r.getAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    void expiredWorkerResumingAfterTakeover_cannotCompleteOrFail_andLeavesTheNewOwnerIntact() {
+        OutboxEvent e = publish(UUID.randomUUID());
+        Reclamation a = service.reclamerSuivant(10).orElseThrow();
+        clock.advance(Duration.ofMinutes(3));
+        Reclamation b = service.reclamerSuivant(10).orElseThrow();
+
+        assertThat(service.reclamationValide(e.getId(), a.jeton())).isFalse();
+        assertThat(service.reclamationValide(e.getId(), b.jeton())).isTrue();
+        // stale failure callback: no backoff written, no error recorded, B still owns the claim
+        assertThat(service.marquerEchec(e.getId(), a.jeton(), 1, "stale failure")).isFalse();
+        OutboxEvent mid = reload(e);
+        assertThat(mid.getClaimedBy()).isEqualTo(b.jeton());
+        assertThat(mid.getLastError()).isNull();
+        assertThat(mid.getStatut()).isEqualTo(StatutOutbox.EN_ATTENTE);
+        // stale success callback: not marked sent
+        assertThat(service.marquerEnvoye(e.getId(), a.jeton())).isFalse();
+        assertThat(reload(e).getStatut()).isEqualTo(StatutOutbox.EN_ATTENTE);
+
+        assertThat(service.marquerEnvoye(e.getId(), b.jeton())).isTrue();
+        // and once sent, a stale failure can never reopen it
+        assertThat(service.marquerEchec(e.getId(), b.jeton(), 2, "after sent")).isFalse();
+        assertThat(reload(e).getStatut()).isEqualTo(StatutOutbox.ENVOYE);
+    }
+
+    @Test
+    void workerWhoseClaimIsTakenOverDuringTheSend_doesNotMarkTheEventSent() throws Exception {
+        OutboxEvent e = publish(UUID.randomUUID());
+        org.mockito.Mockito.doAnswer(inv -> {
+            // while A's send is in flight its claim times out and worker B takes over and completes
+            clock.advance(Duration.ofMinutes(3));
+            Reclamation b = service.reclamerSuivant(10).orElseThrow();
+            assertThat(service.marquerEnvoye(b.message().id(), b.jeton())).isTrue();
+            return null;
+        }).when(publisher).publier(any());
+
+        assertThat(scheduler.executer()).isEqualTo(new OutboxScheduler.Bilan(0, 0)); // A's late success is ignored
+
+        OutboxEvent r = reload(e);
+        assertThat(r.getStatut()).isEqualTo(StatutOutbox.ENVOYE);
+        assertThat(r.getAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    void abandonedClaim_isRecoveredAndPublishedWithTheSameEventId() throws Exception {
+        OutboxEvent e = publish(UUID.randomUUID());
+        service.reclamerSuivant(10).orElseThrow(); // worker dies right after claiming
+
+        assertThat(scheduler.executer()).isEqualTo(new OutboxScheduler.Bilan(0, 0)); // claim still valid
+        verify(publisher, never()).publier(any());
+
+        clock.advance(Duration.ofMinutes(3));
+        assertThat(scheduler.executer()).isEqualTo(new OutboxScheduler.Bilan(1, 0));
+
+        assertThat(sentEventIds()).containsExactly(e.getEventId());
+        assertThat(reload(e).getStatut()).isEqualTo(StatutOutbox.ENVOYE);
+        assertThat(reload(e).getAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    void ridePublishedAlwaysPrecedesRideCancelled_evenWhenItsClaimExpiresAndIsRetaken() throws Exception {
+        UUID trip = UUID.randomUUID();
+        OutboxEvent published = publish(trip);
+        service.enregistrerRideCancelled(trip(trip));
+        OutboxEvent cancelled = repository.findAll().stream().filter(o -> !o.getId().equals(published.getId()))
+                .findFirst().orElseThrow();
+
+        Reclamation a = service.reclamerSuivant(10).orElseThrow();
+        assertThat(a.message().eventId()).isEqualTo(published.getEventId());
+        assertThat(service.reclamerSuivant(10)).isEmpty(); // successor blocked while the head is claimed
+
+        clock.advance(Duration.ofMinutes(3)); // A's claim lapses: the head is retaken, never skipped
+        Reclamation b = service.reclamerSuivant(10).orElseThrow();
+        assertThat(b.message().eventId()).isEqualTo(published.getEventId());
+        assertThat(service.reclamerSuivant(10)).isEmpty();
+
+        assertThat(service.marquerEnvoye(published.getId(), a.jeton())).isFalse();
+        assertThat(service.marquerEchec(published.getId(), b.jeton(), 2, "broker down")).isTrue();
+        assertThat(service.reclamerSuivant(10)).isEmpty(); // head in backoff still blocks the cancellation
+        assertThat(reload(cancelled).getStatut()).isEqualTo(StatutOutbox.EN_ATTENTE);
+
+        clock.advance(Duration.ofMinutes(2));
+        Reclamation c = service.reclamerSuivant(10).orElseThrow();
+        assertThat(c.message().eventId()).isEqualTo(published.getEventId());
+        assertThat(service.marquerEnvoye(published.getId(), c.jeton())).isTrue();
+        assertThat(service.reclamerSuivant(10).orElseThrow().message().eventId()).isEqualTo(cancelled.getEventId());
+    }
+
+    @Test
+    void slowSequentialProcessing_beyondTheClaimTimeout_neverLosesAClaimOrDuplicates() throws Exception {
+        UUID trip = UUID.randomUUID();
+        OutboxEvent first = publish(trip);
+        service.enregistrerRideCancelled(trip(trip));
+        OutboxEvent second = repository.findAll().stream().filter(o -> !o.getId().equals(first.getId()))
+                .findFirst().orElseThrow();
+        OutboxEvent other = publish(UUID.randomUUID());
+        org.mockito.Mockito.doAnswer(inv -> {
+            clock.advance(Duration.ofSeconds(90)); // each send is slow: 3 sends take 4.5 min > 2 min timeout
+            return null;
+        }).when(publisher).publier(any());
+
+        assertThat(scheduler.executer()).isEqualTo(new OutboxScheduler.Bilan(3, 0));
+
+        verify(publisher, times(3)).publier(any());
+        assertThat(sentEventIds()).containsExactlyInAnyOrder(first.getEventId(), second.getEventId(),
+                other.getEventId());
+        assertThat(sentEventIds().indexOf(first.getEventId())).isLessThan(sentEventIds().indexOf(second.getEventId()));
+        for (OutboxEvent e : List.of(first, second, other)) {
+            assertThat(reload(e).getStatut()).isEqualTo(StatutOutbox.ENVOYE);
+            assertThat(reload(e).getAttempts()).isEqualTo(1); // every claim was fresh when used
+        }
     }
 
     @Test

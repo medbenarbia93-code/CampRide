@@ -23,24 +23,30 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
     List<Long> findClaimable(@Param("statut") StatutOutbox statut, @Param("now") LocalDateTime now,
                              @Param("claimExpiry") LocalDateTime claimExpiry, Pageable pageable);
 
-    /** Atomic compare-and-set claim: exactly one worker gets 1, everyone else 0. */
+    /** Atomic compare-and-set claim; the token is unique per attempt. Exactly one caller gets 1. */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("update OutboxEvent o set o.claimedBy = :worker, o.claimedAt = :now, o.attempts = o.attempts + 1 "
+    @Query("update OutboxEvent o set o.claimedBy = :jeton, o.claimedAt = :now, o.attempts = o.attempts + 1 "
             + "where o.id = :id and o.statut = :statut and (o.claimedAt is null or o.claimedAt < :claimExpiry)")
-    int claim(@Param("id") Long id, @Param("worker") String worker, @Param("now") LocalDateTime now,
+    int claim(@Param("id") Long id, @Param("jeton") String jeton, @Param("now") LocalDateTime now,
               @Param("claimExpiry") LocalDateTime claimExpiry, @Param("statut") StatutOutbox statut);
+
+    /** Ownership check: same token, still pending and the claim not older than the timeout. */
+    @Query("select count(o) > 0 from OutboxEvent o where o.id = :id and o.claimedBy = :jeton "
+            + "and o.statut = :pending and o.claimedAt >= :claimExpiry")
+    boolean isClaimValid(@Param("id") Long id, @Param("jeton") String jeton,
+                         @Param("pending") StatutOutbox pending, @Param("claimExpiry") LocalDateTime claimExpiry);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update OutboxEvent o set o.statut = :sent, o.publishedAt = :now, o.lastError = null, "
             + "o.claimedBy = null, o.claimedAt = null "
-            + "where o.id = :id and o.claimedBy = :worker and o.statut = :pending")
-    int markSent(@Param("id") Long id, @Param("worker") String worker, @Param("now") LocalDateTime now,
+            + "where o.id = :id and o.claimedBy = :jeton and o.statut = :pending")
+    int markSent(@Param("id") Long id, @Param("jeton") String jeton, @Param("now") LocalDateTime now,
                  @Param("sent") StatutOutbox sent, @Param("pending") StatutOutbox pending);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update OutboxEvent o set o.nextAttemptAt = :next, o.lastError = :error, "
             + "o.claimedBy = null, o.claimedAt = null "
-            + "where o.id = :id and o.claimedBy = :worker and o.statut = :pending")
-    int markFailed(@Param("id") Long id, @Param("worker") String worker, @Param("next") LocalDateTime next,
+            + "where o.id = :id and o.claimedBy = :jeton and o.statut = :pending")
+    int markFailed(@Param("id") Long id, @Param("jeton") String jeton, @Param("next") LocalDateTime next,
                    @Param("error") String error, @Param("pending") StatutOutbox pending);
 }
