@@ -1,5 +1,6 @@
 package tn.esprit.campride.carpooling.dto;
 
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -11,6 +12,7 @@ public class EtapeRequestDTO {
     private int ordre;
 
     @NotBlank
+    @Size(max = 255)
     private String ville;
 
     @NotNull

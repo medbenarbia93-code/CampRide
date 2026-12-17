@@ -74,6 +74,57 @@ class TrajetControllerTest {
                 """.formatted(UUID.randomUUID(), java.time.LocalDateTime.now().plusDays(2), UUID.randomUUID());
     }
 
+    private static String bodyWith(String field, String value) {
+        return validBody().replaceFirst(
+                "\"" + field + "\":(\"[^\"]*\"|[0-9.]+)", "\"" + field + "\":" + value);
+    }
+
+    @Test
+    void publierRejectsExcessivePriceAndTextWith400BeforeTheService() throws Exception {
+        for (String body : List.of(
+                bodyWith("prixParPlace", "12.501"),
+                bodyWith("prixParPlace", "100000000.00"),
+                bodyWith("depart", "\"" + "a".repeat(256) + "\""),
+                bodyWith("destination", "\"" + "a".repeat(256) + "\""))) {
+            mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.error").value("Bad Request"))
+                    .andExpect(jsonPath("$.details").isNotEmpty());
+        }
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void publierAcceptsBoundaryAndTrailingZeroPrices() throws Exception {
+        when(service.publierTrajet(eq(userId), any())).thenReturn(response());
+        for (String price : List.of("12.5000", "99999999.99", "0")) {
+            mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON)
+                            .content(bodyWith("prixParPlace", price)))
+                    .andExpect(status().isCreated());
+        }
+        mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWith("depart", "\"" + "a".repeat(255) + "\"")))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void modifierValidatesPartialBodiesWith400() throws Exception {
+        when(service.modifierTrajet(eq(trajetId), eq(userId), any(TrajetUpdateDTO.class))).thenReturn(response());
+        for (String ok : List.of("{}", "{\"prixParPlace\":12.5000}", "{\"depart\":\"Sfax\"}")) {
+            mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                            .contentType(MediaType.APPLICATION_JSON).content(ok))
+                    .andExpect(status().isOk());
+        }
+        for (String bad : List.of("{\"prixParPlace\":12.501}", "{\"prixParPlace\":100000000.00}",
+                "{\"destination\":\"" + "a".repeat(256) + "\"}")) {
+            mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                            .contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.details").isNotEmpty());
+        }
+    }
+
     @Test
     void publierReturns201WithLocationAndUsesJwtSubjectOnly() throws Exception {
         when(service.publierTrajet(eq(userId), any())).thenReturn(response());

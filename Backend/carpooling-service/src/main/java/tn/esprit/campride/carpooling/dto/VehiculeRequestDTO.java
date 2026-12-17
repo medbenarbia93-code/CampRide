@@ -1,17 +1,21 @@
 package tn.esprit.campride.carpooling.dto;
 
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 
 public class VehiculeRequestDTO {
 
     @NotBlank
+    @Size(max = 255)
     private String marque;
 
     @NotBlank
+    @Size(max = 255)
     private String modele;
 
     @NotBlank
+    @Size(max = 255)
     private String plaque;
 
     @Positive

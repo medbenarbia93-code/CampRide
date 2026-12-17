@@ -77,6 +77,21 @@ class VehiculeControllerTest {
     }
 
     @Test
+    void ajouterRejectsOversizedTextWith400AndAcceptsTheLimit() throws Exception {
+        String body = "{\"marque\":\"Renault\",\"modele\":\"Clio\",\"plaque\":\"%s\",\"places\":4}";
+        mvc.perform(post("/api/vehicules").with(driver()).contentType(MediaType.APPLICATION_JSON)
+                        .content(body.formatted("a".repeat(256))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.details").isNotEmpty());
+        verifyNoInteractions(service);
+
+        when(service.ajouterVehicule(eq(userId), any())).thenReturn(response());
+        mvc.perform(post("/api/vehicules").with(driver()).contentType(MediaType.APPLICATION_JSON)
+                        .content(body.formatted("a".repeat(255))))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
     void listerReturns200() throws Exception {
         when(service.listerVehicules(userId)).thenReturn(List.of(response()));
 

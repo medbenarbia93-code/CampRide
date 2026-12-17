@@ -1,5 +1,7 @@
 package tn.esprit.campride.carpooling.dto;
 
+import jakarta.validation.constraints.Size;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Future;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
@@ -15,15 +17,18 @@ public class TrajetUpdateDTO {
     private UUID vehiculeId;
 
     @Pattern(regexp = ".*\\S.*")
+    @Size(max = 255)
     private String depart;
 
     @Pattern(regexp = ".*\\S.*")
+    @Size(max = 255)
     private String destination;
 
     @Future
     private LocalDateTime dateDepart;
 
     @PositiveOrZero
+    @Digits(integer = 8, fraction = 2) // DECIMAL(10,2): never rounded, never out of range
     private BigDecimal prixParPlace;
 
     @Positive
@@ -40,7 +45,10 @@ public class TrajetUpdateDTO {
     public LocalDateTime getDateDepart() { return dateDepart; }
     public void setDateDepart(LocalDateTime dateDepart) { this.dateDepart = dateDepart; }
     public BigDecimal getPrixParPlace() { return prixParPlace; }
-    public void setPrixParPlace(BigDecimal prixParPlace) { this.prixParPlace = prixParPlace; }
+    /** Trailing zeros carry no information (12.5000 == 12.50): drop them so @Digits only sees real precision. */
+    public void setPrixParPlace(BigDecimal prixParPlace) {
+        this.prixParPlace = prixParPlace == null ? null : prixParPlace.stripTrailingZeros();
+    }
     public Integer getPlacesTotales() { return placesTotales; }
     public void setPlacesTotales(Integer placesTotales) { this.placesTotales = placesTotales; }
 }

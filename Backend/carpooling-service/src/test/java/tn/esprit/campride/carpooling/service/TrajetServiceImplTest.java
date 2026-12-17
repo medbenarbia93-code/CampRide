@@ -224,6 +224,33 @@ class TrajetServiceImplTest {
     }
 
     @Test
+    void methodValidation_rejectsExcessivePriceAndTextBeforeAnyPersistence() {
+        UUID driver = vehicule.getProprietaireId();
+        long trips = trajetRepository.count();
+
+        TrajetRequestDTO price = publication(vehicule.getId(), 2);
+        price.setPrixParPlace(new BigDecimal("12.501"));
+        TrajetRequestDTO text = publication(vehicule.getId(), 2);
+        text.setDepart("a".repeat(256));
+        for (TrajetRequestDTO bad : List.of(price, text)) {
+            assertThatThrownBy(() -> service.publierTrajet(driver, bad)).isInstanceOf(ConstraintViolationException.class);
+        }
+        TrajetRequestDTO trailing = publication(vehicule.getId(), 2);
+        trailing.setPrixParPlace(new BigDecimal("15.5000"));
+        assertThat(service.publierTrajet(driver, trailing).getPrixParPlace()).isEqualByComparingTo("15.50");
+        assertThat(trajetRepository.count()).isEqualTo(trips + 1);
+
+        Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        TrajetUpdateDTO badUpdate = new TrajetUpdateDTO();
+        badUpdate.setPrixParPlace(new BigDecimal("100000000.00"));
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, badUpdate))
+                .isInstanceOf(ConstraintViolationException.class);
+        TrajetUpdateDTO partial = new TrajetUpdateDTO();
+        partial.setPrixParPlace(new BigDecimal("20.0000"));
+        assertThat(service.modifierTrajet(t.getId(), driver, partial).getPrixParPlace()).isEqualByComparingTo("20");
+    }
+
+    @Test
     void modifierTrajetPartialUpdatePreservesOmittedFields() {
         Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
         TrajetUpdateDTO upd = new TrajetUpdateDTO();
