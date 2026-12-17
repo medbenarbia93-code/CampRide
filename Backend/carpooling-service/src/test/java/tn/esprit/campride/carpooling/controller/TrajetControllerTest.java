@@ -24,6 +24,7 @@ import tn.esprit.campride.carpooling.enums.StatutTrajet;
 import tn.esprit.campride.carpooling.exception.GlobalExceptionHandler;
 import tn.esprit.campride.carpooling.exception.OperationNonAutoriseeException;
 import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
+import tn.esprit.campride.carpooling.exception.TrajetModificationBloqueeException;
 import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
 import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import tn.esprit.campride.carpooling.service.ITrajetService;
@@ -160,6 +161,17 @@ class TrajetControllerTest {
         mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void modifierReturns409WhenSeatsAreHeld() throws Exception {
+        doThrow(new TrajetModificationBloqueeException("places reservees")).when(service)
+                .modifierTrajet(any(), any(), any());
+        mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"prixParPlace\":20}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message").value("places reservees"));
     }
 
     @Test

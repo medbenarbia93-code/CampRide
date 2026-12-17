@@ -76,7 +76,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({TrajetStatutInvalideException.class, PlacesInsuffisantesException.class,
-            BlocageConflitException.class, DataIntegrityViolationException.class})
+            BlocageConflitException.class, TrajetModificationBloqueeException.class,
+            DataIntegrityViolationException.class})
     public ResponseEntity<ErrorResponseDTO> handleConflict(Exception ex, HttpServletRequest req) {
         String message = ex instanceof DataIntegrityViolationException
                 ? "Conflit avec une ressource existante" : ex.getMessage();

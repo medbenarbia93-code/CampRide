@@ -8,15 +8,19 @@ import tn.esprit.campride.carpooling.dto.TrajetRequestDTO;
 import tn.esprit.campride.carpooling.dto.TrajetResponseDTO;
 import tn.esprit.campride.carpooling.dto.TrajetSearchDTO;
 import tn.esprit.campride.carpooling.dto.TrajetUpdateDTO;
+import tn.esprit.campride.carpooling.entity.BlocagePlaces;
 import tn.esprit.campride.carpooling.entity.Etape;
 import tn.esprit.campride.carpooling.entity.Trajet;
 import tn.esprit.campride.carpooling.entity.Vehicule;
+import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import tn.esprit.campride.carpooling.enums.StatutTrajet;
 import tn.esprit.campride.carpooling.exception.OperationNonAutoriseeException;
 import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
+import tn.esprit.campride.carpooling.exception.TrajetModificationBloqueeException;
 import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
 import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import tn.esprit.campride.carpooling.exception.VehiculeNotFoundException;
+import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
 import tn.esprit.campride.carpooling.repository.EtapeRepository;
 import tn.esprit.campride.carpooling.repository.TrajetRepository;
 import tn.esprit.campride.carpooling.repository.VehiculeRepository;
@@ -52,6 +56,7 @@ class TrajetServiceImplTest {
     @Autowired TrajetRepository trajetRepository;
     @Autowired EtapeRepository etapeRepository;
     @Autowired VehiculeRepository vehiculeRepository;
+    @Autowired BlocagePlacesRepository blocageRepository;
 
     private final UUID sortie = UUID.randomUUID();
     private final LocalDate day = LocalDate.now().plusDays(5);
@@ -336,6 +341,178 @@ class TrajetServiceImplTest {
                 .isInstanceOf(TrajetStatutInvalideException.class);
         assertThatThrownBy(() -> service.annulerTrajet(departed.getId(), driver))
                 .isInstanceOf(TrajetStatutInvalideException.class);
+    }
+
+    // ---------- Phase 8B.3: frozen fields while seats are held or confirmed ----------
+
+    private Vehicule secondVehicule() {
+        Vehicule v = new Vehicule();
+        v.setProprietaireId(vehicule.getProprietaireId());
+        v.setMarque("Peugeot");
+        v.setModele("208");
+        v.setPlaque("456 TUN 7890");
+        v.setPlaces(4);
+        return vehiculeRepository.save(v);
+    }
+
+    private BlocagePlaces hold(Trajet t, int places, StatutBlocage statut, LocalDateTime expireAt) {
+        BlocagePlaces b = new BlocagePlaces();
+        b.setTrajet(t);
+        b.setReservationId(UUID.randomUUID());
+        b.setNombrePlaces(places);
+        b.setPrixTotal(new BigDecimal("12.50").multiply(BigDecimal.valueOf(places)));
+        b.setExpireAt(expireAt);
+        b.setStatut(statut);
+        return blocageRepository.saveAndFlush(b);
+    }
+
+    private List<TrajetUpdateDTO> frozenChanges(Trajet t) {
+        TrajetUpdateDTO depart = new TrajetUpdateDTO();
+        depart.setDepart("Sfax");
+        TrajetUpdateDTO destination = new TrajetUpdateDTO();
+        destination.setDestination("Bizerte");
+        TrajetUpdateDTO date = new TrajetUpdateDTO();
+        date.setDateDepart(t.getDateDepart().plusHours(2));
+        TrajetUpdateDTO car = new TrajetUpdateDTO();
+        car.setVehiculeId(secondVehicule().getId());
+        TrajetUpdateDTO price = new TrajetUpdateDTO();
+        price.setPrixParPlace(new BigDecimal("13.00"));
+        return List.of(depart, destination, date, car, price);
+    }
+
+    private void assertAllFrozenChangesRejected(Trajet t) {
+        UUID driver = vehicule.getProprietaireId();
+        for (TrajetUpdateDTO change : frozenChanges(t)) {
+            assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, change))
+                    .isInstanceOf(TrajetModificationBloqueeException.class);
+        }
+        Trajet r = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(r.getDepart()).isEqualTo("Tunis");
+        assertThat(r.getDestination()).isEqualTo("Tabarka");
+        assertThat(r.getDateDepart()).isEqualTo(t.getDateDepart());
+        assertThat(r.getVehicule().getId()).isEqualTo(vehicule.getId());
+        assertThat(r.getPrixParPlace()).isEqualByComparingTo("12.50");
+    }
+
+    @Test
+    void modification_withoutReservations_changesEveryField() {
+        Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        UUID driver = vehicule.getProprietaireId();
+        LocalDateTime originalDeparture = t.getDateDepart(); // the managed entity is mutated by the service
+
+        for (TrajetUpdateDTO change : frozenChanges(t)) {
+            service.modifierTrajet(t.getId(), driver, change);
+        }
+
+        Trajet r = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(r.getDepart()).isEqualTo("Sfax");
+        assertThat(r.getDestination()).isEqualTo("Bizerte");
+        assertThat(r.getDateDepart()).isEqualTo(originalDeparture.plusHours(2));
+        assertThat(r.getVehicule().getId()).isNotEqualTo(vehicule.getId());
+        assertThat(r.getPrixParPlace()).isEqualByComparingTo("13.00");
+    }
+
+    @Test
+    void modification_withUnexpiredActiveHold_isRejected() {
+        Trajet t = owned(4, 2, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        hold(t, 2, StatutBlocage.ACTIF, LocalDateTime.now().plusMinutes(10));
+
+        assertAllFrozenChangesRejected(t);
+    }
+
+    @Test
+    void modification_withConfirmedHold_isRejectedEvenWhenItsExpireAtIsPast() {
+        Trajet t = owned(4, 2, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        hold(t, 2, StatutBlocage.CONFIRME, LocalDateTime.now().minusDays(1));
+
+        assertAllFrozenChangesRejected(t);
+    }
+
+    @Test
+    void modification_isAllowedAgain_whenHoldsExpiredReleasedOrDue() {
+        UUID driver = vehicule.getProprietaireId();
+        Trajet t = owned(4, 4, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        hold(t, 1, StatutBlocage.EXPIRE, LocalDateTime.now().minusMinutes(5));
+        hold(t, 1, StatutBlocage.LIBERE, LocalDateTime.now().plusMinutes(5));
+        hold(t, 1, StatutBlocage.ACTIF, LocalDateTime.now().minusSeconds(1)); // due, not yet reaped
+
+        TrajetUpdateDTO price = new TrajetUpdateDTO();
+        price.setPrixParPlace(new BigDecimal("30.00"));
+        TrajetUpdateDTO depart = new TrajetUpdateDTO();
+        depart.setDepart("Sousse");
+
+        assertThat(service.modifierTrajet(t.getId(), driver, price).getPrixParPlace()).isEqualByComparingTo("30.00");
+        assertThat(service.modifierTrajet(t.getId(), driver, depart).getDepart()).isEqualTo("Sousse");
+    }
+
+    @Test
+    void unchangedValuesAndNonFrozenFields_areAllowedWithAConfirmedHold() {
+        UUID driver = vehicule.getProprietaireId();
+        Trajet t = owned(4, 2, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        hold(t, 2, StatutBlocage.CONFIRME, LocalDateTime.now().plusMinutes(5));
+
+        TrajetUpdateDTO same = new TrajetUpdateDTO();
+        same.setDepart("  Tunis ");
+        same.setDestination("Tabarka");
+        same.setDateDepart(t.getDateDepart());
+        same.setVehiculeId(vehicule.getId());
+        same.setPrixParPlace(new BigDecimal("12.5000")); // same value, different scale
+        TrajetResponseDTO r = service.modifierTrajet(t.getId(), driver, same);
+        assertThat(r.getPrixParPlace()).isEqualByComparingTo("12.50");
+        assertThat(r.getDepart()).isEqualTo("Tunis");
+
+        UUID newSortie = UUID.randomUUID();
+        TrajetUpdateDTO partial = new TrajetUpdateDTO();
+        partial.setSortieId(newSortie);
+        partial.setPlacesTotales(3); // 2 seats are reserved, capacity 3 is still valid
+        TrajetResponseDTO p = service.modifierTrajet(t.getId(), driver, partial);
+        assertThat(p.getSortieId()).isEqualTo(newSortie);
+        assertThat(p.getPlacesTotales()).isEqualTo(3);
+        assertThat(p.getPlacesDisponibles()).isEqualTo(1);
+        assertThat(service.modifierTrajet(t.getId(), driver, new TrajetUpdateDTO()).getDepart()).isEqualTo("Tunis");
+    }
+
+    @Test
+    void capacityRulesStillProtectReservedSeats_whenHoldsExist() {
+        UUID driver = vehicule.getProprietaireId();
+        Trajet t = owned(4, 1, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3)); // 3 seats held
+        BlocagePlaces h = hold(t, 3, StatutBlocage.ACTIF, LocalDateTime.now().plusMinutes(10));
+
+        TrajetUpdateDTO tooSmall = new TrajetUpdateDTO();
+        tooSmall.setPlacesTotales(2);
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, tooSmall))
+                .isInstanceOf(TrajetInvalideException.class);
+        TrajetUpdateDTO exact = new TrajetUpdateDTO();
+        exact.setPlacesTotales(3);
+        TrajetResponseDTO full = service.modifierTrajet(t.getId(), driver, exact);
+        assertThat(full.getPlacesDisponibles()).isZero();
+        assertThat(full.getStatut()).isEqualTo(StatutTrajet.COMPLET);
+
+        TrajetUpdateDTO priceAndSeats = new TrajetUpdateDTO(); // frozen field rejected, seats left untouched
+        priceAndSeats.setPrixParPlace(BigDecimal.ONE);
+        priceAndSeats.setPlacesTotales(4);
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, priceAndSeats))
+                .isInstanceOf(TrajetModificationBloqueeException.class);
+        Trajet r = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(r.getPlacesTotales()).isEqualTo(3);
+        assertThat(r.getPlacesDisponibles()).isZero();
+        assertThat(blocageRepository.findById(h.getId()).orElseThrow().getNombrePlaces()).isEqualTo(3);
+    }
+
+    @Test
+    void existingRulesKeepPrecedenceOverTheHoldCheck() {
+        UUID driver = vehicule.getProprietaireId();
+        Trajet t = owned(4, 2, StatutTrajet.PUBLIE, LocalDateTime.now().plusDays(3));
+        hold(t, 2, StatutBlocage.CONFIRME, LocalDateTime.now().plusMinutes(5));
+        TrajetUpdateDTO sameCities = new TrajetUpdateDTO();
+        sameCities.setDepart("Tabarka"); // invalid (same as destination) and frozen: validation answers first
+        TrajetUpdateDTO price = new TrajetUpdateDTO();
+        price.setPrixParPlace(BigDecimal.TEN);
+
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), driver, sameCities))
+                .isInstanceOf(TrajetInvalideException.class);
+        assertThatThrownBy(() -> service.modifierTrajet(t.getId(), UUID.randomUUID(), price))
+                .isInstanceOf(OperationNonAutoriseeException.class);
     }
 
     private Trajet owned(int total, int dispo, StatutTrajet statut, LocalDateTime date) {

@@ -19,6 +19,15 @@ public interface BlocagePlacesRepository extends JpaRepository<BlocagePlaces, UU
 
     Optional<BlocagePlaces> findByReservationId(UUID reservationId);
 
+    /**
+     * Whether the trip has a hold that protects it from edits: any CONFIRME hold, or an ACTIF one not yet due.
+     * ACTIF holds with expireAt <= now are ignored even when the scheduler has not reaped them yet.
+     */
+    @Query("select count(b) > 0 from BlocagePlaces b where b.trajet.id = :trajetId and "
+            + "(b.statut = :confirme or (b.statut = :actif and b.expireAt > :now))")
+    boolean existsBlocageProtecteur(@Param("trajetId") UUID trajetId, @Param("confirme") StatutBlocage confirme,
+                                    @Param("actif") StatutBlocage actif, @Param("now") LocalDateTime now);
+
     /** Locking read (sees the latest committed state); the trip row must already be locked. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "5000"))

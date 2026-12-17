@@ -9,15 +9,19 @@ import tn.esprit.campride.carpooling.dto.TrajetUpdateDTO;
 import tn.esprit.campride.carpooling.entity.Etape;
 import tn.esprit.campride.carpooling.entity.Trajet;
 import tn.esprit.campride.carpooling.entity.Vehicule;
+import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import tn.esprit.campride.carpooling.enums.StatutTrajet;
 import tn.esprit.campride.carpooling.exception.OperationNonAutoriseeException;
 import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
+import tn.esprit.campride.carpooling.exception.TrajetModificationBloqueeException;
 import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
 import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import tn.esprit.campride.carpooling.exception.VehiculeNotFoundException;
+import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
 import tn.esprit.campride.carpooling.repository.EtapeRepository;
 import tn.esprit.campride.carpooling.repository.TrajetRepository;
 import tn.esprit.campride.carpooling.repository.VehiculeRepository;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -43,13 +47,18 @@ public class TrajetServiceImpl implements ITrajetService {
     private final VehiculeRepository vehiculeRepository;
     private final DriverVerificationService driverVerificationService;
     private final OutboxService outboxService;
+    private final BlocagePlacesRepository blocageRepository;
+    private final Clock clock;
     private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
 
     public TrajetServiceImpl(TrajetRepository trajetRepository, EtapeRepository etapeRepository,
                              VehiculeRepository vehiculeRepository,
                              DriverVerificationService driverVerificationService, OutboxService outboxService,
+                             BlocagePlacesRepository blocageRepository, Clock clock,
                              PlatformTransactionManager transactionManager) {
+        this.blocageRepository = blocageRepository;
+        this.clock = clock;
         this.readTx = new TransactionTemplate(transactionManager);
         this.readTx.setReadOnly(true);
         this.writeTx = new TransactionTemplate(transactionManager);
@@ -195,6 +204,9 @@ public class TrajetServiceImpl implements ITrajetService {
         }
         int disponibles = total - occupees;
 
+        // the trip row is already locked: no hold can appear or change state between this check and the update
+        requireModificationAutorisee(t, vehicule, depart, destination, dto);
+
         t.setVehicule(vehicule);
         t.setDepart(depart);
         t.setDestination(destination);
@@ -221,6 +233,25 @@ public class TrajetServiceImpl implements ITrajetService {
         t = trajetRepository.save(t);
         outboxService.enregistrerRideCancelled(t); // loadModifiable already refuses a second cancellation
         return toDetailDto(t);
+    }
+
+    /**
+     * With a confirmed or unexpired held seat, route, schedule, vehicle and price are frozen. Only actual
+     * changes count (PATCH may repeat current values; prices are compared by value). Seats and the exit link
+     * stay editable, and the hold query is skipped when no frozen field changes.
+     */
+    private void requireModificationAutorisee(Trajet t, Vehicule vehicule, String depart, String destination,
+                                              TrajetUpdateDTO dto) {
+        boolean sensible = !depart.equals(t.getDepart())
+                || !destination.equals(t.getDestination())
+                || (dto.getDateDepart() != null && !dto.getDateDepart().equals(t.getDateDepart()))
+                || !vehicule.getId().equals(t.getVehicule().getId())
+                || (dto.getPrixParPlace() != null && dto.getPrixParPlace().compareTo(t.getPrixParPlace()) != 0);
+        if (sensible && blocageRepository.existsBlocageProtecteur(t.getId(), StatutBlocage.CONFIRME,
+                StatutBlocage.ACTIF, LocalDateTime.now(clock))) {
+            throw new TrajetModificationBloqueeException("Trajet " + t.getId() + " : depart, destination, date, "
+                    + "vehicule et prix ne peuvent plus changer (places reservees ou en cours de reservation)");
+        }
     }
 
     private Trajet loadModifiable(UUID id, UUID conducteurId) {
