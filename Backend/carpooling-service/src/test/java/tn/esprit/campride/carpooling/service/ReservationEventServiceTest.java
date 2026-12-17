@@ -259,6 +259,78 @@ class ReservationEventServiceTest {
     }
 
     @Test
+    void confirmation_afterTripCancellation_isRejectedAndChangesNothing() {
+        Trajet t = trajet(2, StatutTrajet.ANNULE);
+        BlocagePlaces b = hold(t, 2, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+        ReservationConfirmedEvent e = confirmed(b);
+
+        assertThatThrownBy(() -> service.confirmer(e))
+                .isInstanceOf(EvenementReservationRejeteException.class).hasMessageContaining("ANNULE");
+
+        assertThat(blocageRepository.findById(b.getId()).orElseThrow().getStatut()).isEqualTo(StatutBlocage.ACTIF);
+        assertThat(reload(t).getPlacesDisponibles()).isEqualTo(2);
+        assertThat(reload(t).getStatut()).isEqualTo(StatutTrajet.ANNULE);
+        assertThat(service.dejaTraite(e.eventId())).isFalse(); // stays reconcilable on redelivery
+    }
+
+    @Test
+    void confirmation_onCompletedTrip_isRejectedAndChangesNothing() {
+        Trajet t = trajet(2, StatutTrajet.TERMINE);
+        BlocagePlaces b = hold(t, 2, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+        ReservationConfirmedEvent e = confirmed(b);
+
+        assertThatThrownBy(() -> service.confirmer(e))
+                .isInstanceOf(EvenementReservationRejeteException.class).hasMessageContaining("TERMINE");
+
+        assertThat(blocageRepository.findById(b.getId()).orElseThrow().getStatut()).isEqualTo(StatutBlocage.ACTIF);
+        assertThat(reload(t).getPlacesDisponibles()).isEqualTo(2);
+        assertThat(service.dejaTraite(e.eventId())).isFalse();
+    }
+
+    @Test
+    void confirmation_ofTheLastReservedSeat_onFullTrip_isAccepted() {
+        Trajet t = trajet(0, StatutTrajet.COMPLET); // this hold took the last seats
+        BlocagePlaces b = hold(t, 4, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+
+        assertThat(service.confirmer(confirmed(b))).isEqualTo(Resultat.CONFIRME);
+
+        Trajet r = reload(t);
+        assertThat(blocageRepository.findById(b.getId()).orElseThrow().getStatut()).isEqualTo(StatutBlocage.CONFIRME);
+        assertThat(r.getPlacesDisponibles()).isZero();
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.COMPLET);
+    }
+
+    @Test
+    void duplicateConfirmation_onFullTrip_neverChangesSeatsOrStatus() {
+        Trajet t = trajet(0, StatutTrajet.COMPLET);
+        BlocagePlaces b = hold(t, 4, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+        ReservationConfirmedEvent e = confirmed(b);
+
+        assertThat(service.confirmer(e)).isEqualTo(Resultat.CONFIRME);
+        assertThat(service.confirmer(e)).isEqualTo(Resultat.DOUBLON);
+        assertThat(service.confirmer(confirmed(b))).isEqualTo(Resultat.DEJA_CONFIRME);
+
+        Trajet r = reload(t);
+        assertThat(r.getPlacesDisponibles()).isZero();
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.COMPLET);
+        assertThat(evenementRepository.count()).isEqualTo(2);
+    }
+
+    @Test
+    void duplicateConfirmation_afterTripCancellation_staysIdempotent() {
+        Trajet t = trajet(2, StatutTrajet.PUBLIE);
+        BlocagePlaces b = hold(t, 2, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+        ReservationConfirmedEvent e = confirmed(b);
+        service.confirmer(e);
+        t.setStatut(StatutTrajet.ANNULE);
+        trajetRepository.saveAndFlush(t);
+
+        assertThat(service.confirmer(e)).isEqualTo(Resultat.DOUBLON);
+        assertThat(service.confirmer(confirmed(b))).isEqualTo(Resultat.DEJA_CONFIRME);
+        assertThat(reload(t).getPlacesDisponibles()).isEqualTo(2);
+    }
+
+    @Test
     void invalidPayloads_areRejectedBeforeAnyDatabaseWork() {
         UUID id = UUID.randomUUID();
         assertThatThrownBy(() -> service.confirmer(new ReservationConfirmedEvent(null, Instant.now(), id, id)))

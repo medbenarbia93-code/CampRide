@@ -69,6 +69,11 @@ public class ReservationEventService {
         if (blocage.getStatut() == StatutBlocage.CONFIRME) {
             resultat = Resultat.DEJA_CONFIRME;
         } else if (blocage.getStatut() == StatutBlocage.ACTIF && blocage.getExpireAt().isAfter(now)) {
+            // a new confirmation is only valid on an open trip (PUBLIE, or COMPLET once the last seat is held)
+            if (trajet.getStatut() == StatutTrajet.ANNULE || trajet.getStatut() == StatutTrajet.TERMINE) {
+                throw new EvenementReservationRejeteException("ReservationConfirmed refuse : trajet "
+                        + trajet.getId() + " " + trajet.getStatut() + " (reconciliation requise)");
+            }
             blocage.setStatut(StatutBlocage.CONFIRME);
             blocageRepository.saveAndFlush(blocage);
             resultat = Resultat.CONFIRME;

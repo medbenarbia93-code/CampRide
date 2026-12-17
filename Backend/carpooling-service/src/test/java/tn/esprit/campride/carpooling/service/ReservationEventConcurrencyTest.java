@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 
 import tn.esprit.campride.carpooling.entity.BlocagePlaces;
@@ -12,6 +13,7 @@ import tn.esprit.campride.carpooling.entity.Trajet;
 import tn.esprit.campride.carpooling.entity.Vehicule;
 import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import tn.esprit.campride.carpooling.enums.StatutTrajet;
+import tn.esprit.campride.carpooling.exception.EvenementReservationRejeteException;
 import tn.esprit.campride.carpooling.messaging.ReservationCancelledEvent;
 import tn.esprit.campride.carpooling.messaging.ReservationConfirmedEvent;
 import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
@@ -19,6 +21,8 @@ import tn.esprit.campride.carpooling.repository.EvenementTraiteRepository;
 import tn.esprit.campride.carpooling.repository.TrajetRepository;
 import tn.esprit.campride.carpooling.repository.VehiculeRepository;
 import tn.esprit.campride.carpooling.service.ReservationEventService.Resultat;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -43,8 +47,10 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Committed fixtures, independent transactions, latch-synchronized threads, fixed Clock, no sleeps. */
 @DataJpaTest
@@ -68,6 +74,8 @@ class ReservationEventConcurrencyTest {
     @Autowired BlocagePlacesRepository blocageRepository;
     @Autowired VehiculeRepository vehiculeRepository;
     @SpyBean EvenementTraiteRepository evenementRepository;
+    @Autowired PlatformTransactionManager txManager;
+    @PersistenceContext EntityManager entityManager;
 
     private Vehicule vehicule;
 
@@ -226,6 +234,110 @@ class ReservationEventConcurrencyTest {
         assertThat(results.get(0)).isEqualTo(Resultat.REJETE_TARDIF);
         assertThat(statut(b)).isEqualTo(StatutBlocage.EXPIRE);
         assertThat(dispo(t)).isEqualTo(4);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** What the driver's cancellation does: trip row locked first, status changed, committed. */
+    private void cancelTripInTransaction(Trajet t, Runnable whileLocked) {
+        new TransactionTemplate(txManager).executeWithoutResult(s -> {
+            Trajet locked = trajetRepository.findByIdForUpdate(t.getId()).orElseThrow();
+            whileLocked.run();
+            locked.setStatut(StatutTrajet.ANNULE);
+            trajetRepository.saveAndFlush(locked);
+        });
+    }
+
+    private Object attempt(Callable<Object> task) {
+        try {
+            return task.call();
+        } catch (Throwable e) {
+            return e;
+        }
+    }
+
+    @Test
+    void tripCancellationCommittingFirst_rejectsTheConfirmation_andKeepsSeatsConsistent() throws Exception {
+        Trajet t = trajet(2);
+        BlocagePlaces b = hold(t, 2, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+        ReservationConfirmedEvent e = new ReservationConfirmedEvent(UUID.randomUUID(), Instant.now(),
+                b.getReservationId(), t.getId());
+        CountDownLatch tripLocked = new CountDownLatch(1);
+        CountDownLatch confirmStarted = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Object> cancel = pool.submit(() -> attempt(() -> {
+                cancelTripInTransaction(t, () -> {
+                    tripLocked.countDown();
+                    await(confirmStarted); // the confirmation is in flight while the trip lock is held
+                });
+                return "cancelled";
+            }));
+            Future<Object> confirm = pool.submit(() -> attempt(() -> {
+                await(tripLocked);
+                confirmStarted.countDown();
+                return service.confirmer(e);
+            }));
+
+            assertThat(cancel.get(30, TimeUnit.SECONDS)).isEqualTo("cancelled");
+            assertThat(confirm.get(30, TimeUnit.SECONDS)).isInstanceOf(EvenementReservationRejeteException.class);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        Trajet r = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.ANNULE);
+        assertThat(r.getPlacesDisponibles()).isEqualTo(2);
+        assertThat(statut(b)).isEqualTo(StatutBlocage.ACTIF);
+        assertThat(evenementRepository.existsByEventId(e.eventId())).isFalse();
+    }
+
+    @Test
+    void confirmationCommittingFirst_thenTripCancellation_keepsSeatsConsistent() throws Exception {
+        Trajet t = trajet(2);
+        BlocagePlaces b = hold(t, 2, StatutBlocage.ACTIF, NOW.plusMinutes(5));
+        ReservationConfirmedEvent e = new ReservationConfirmedEvent(UUID.randomUUID(), Instant.now(),
+                b.getReservationId(), t.getId());
+        CountDownLatch confirmHoldsTripLock = new CountDownLatch(1);
+        CountDownLatch cancelStarted = new CountDownLatch(1);
+        // the ledger write is the confirmation's last step, still inside its transaction and under the trip lock
+        doAnswer(inv -> {
+            confirmHoldsTripLock.countDown();
+            await(cancelStarted);
+            EvenementTraite entry = inv.getArgument(0); // interface method: persist through the same transaction
+            entityManager.persist(entry);
+            entityManager.flush();
+            return entry;
+        }).when(evenementRepository).saveAndFlush(any(EvenementTraite.class));
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Object> confirm = pool.submit(() -> attempt(() -> service.confirmer(e)));
+            Future<Object> cancel = pool.submit(() -> attempt(() -> {
+                await(confirmHoldsTripLock);
+                cancelStarted.countDown();
+                cancelTripInTransaction(t, () -> { });
+                return "cancelled";
+            }));
+
+            assertThat(confirm.get(30, TimeUnit.SECONDS)).isEqualTo(Resultat.CONFIRME);
+            assertThat(cancel.get(30, TimeUnit.SECONDS)).isEqualTo("cancelled");
+        } finally {
+            pool.shutdownNow();
+            reset(evenementRepository);
+        }
+
+        Trajet r = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.ANNULE);
+        assertThat(r.getPlacesDisponibles()).isEqualTo(2); // nothing decremented or restored by either side
+        assertThat(statut(b)).isEqualTo(StatutBlocage.CONFIRME);
+        assertThat(evenementRepository.existsByEventId(e.eventId())).isTrue();
     }
 
     @Test
