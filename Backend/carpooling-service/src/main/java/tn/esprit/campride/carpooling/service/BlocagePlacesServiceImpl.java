@@ -31,9 +31,11 @@ public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
     private final TrajetRepository trajetRepository;
     private final BlocagePlacesRepository blocageRepository;
     private final Clock clock;
+    private final BlocageExpirationService expirationService;
 
     public BlocagePlacesServiceImpl(TrajetRepository trajetRepository, BlocagePlacesRepository blocageRepository,
-                                    Clock clock) {
+                                    Clock clock, BlocageExpirationService expirationService) {
+        this.expirationService = expirationService;
         this.trajetRepository = trajetRepository;
         this.blocageRepository = blocageRepository;
         this.clock = clock;
@@ -66,7 +68,11 @@ public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
         }
 
         requireOuvert(trajet, now);
-        if (trajet.getStatut() == StatutTrajet.COMPLET || trajet.getPlacesDisponibles() < demandees) {
+        if (!placesSuffisantes(trajet, demandees)) {
+            // reconcile expired holds before rejecting (same transaction, trip already locked)
+            expirationService.expirerPourTrajet(trajetId);
+        }
+        if (!placesSuffisantes(trajet, demandees)) {
             throw new PlacesInsuffisantesException("Places disponibles insuffisantes : "
                     + trajet.getPlacesDisponibles() + " restantes, " + demandees + " demandees");
         }
@@ -88,6 +94,10 @@ public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
         blocage.setStatut(StatutBlocage.ACTIF);
         // flush now so a unique-constraint race on reservationId fails inside this transaction
         return new Resultat(toDto(blocageRepository.saveAndFlush(blocage)), true);
+    }
+
+    private static boolean placesSuffisantes(Trajet t, int demandees) {
+        return t.getStatut() != StatutTrajet.COMPLET && t.getPlacesDisponibles() >= demandees;
     }
 
     private static void requireOuvert(Trajet t, LocalDateTime now) {

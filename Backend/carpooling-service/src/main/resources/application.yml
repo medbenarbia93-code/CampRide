@@ -51,3 +51,8 @@ carpooling:
     # Provisional: Booking Service's client-credentials token must carry the Keycloak scope
     # "carpooling.blocages.write" (granted authority SCOPE_carpooling.blocages.write).
     booking-service-authority: SCOPE_carpooling.blocages.write
+  blocages:
+    expiration:
+      enabled: true
+      fixed-delay: PT30S   # ISO-8601 duration between two runs
+      batch-size: 100

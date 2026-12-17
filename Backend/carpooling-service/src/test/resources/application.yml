@@ -36,3 +36,7 @@ resilience4j:
     configs:
       default:
         timeout-duration: 3s
+carpooling:
+  blocages:
+    expiration:
+      enabled: false

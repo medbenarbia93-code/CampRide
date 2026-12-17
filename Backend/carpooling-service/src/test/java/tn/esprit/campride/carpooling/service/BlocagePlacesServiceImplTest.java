@@ -32,7 +32,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 
 @DataJpaTest
-@Import({BlocagePlacesServiceImpl.class, ValidationAutoConfiguration.class})
+@Import({BlocagePlacesServiceImpl.class, BlocageExpirationService.class, ValidationAutoConfiguration.class})
 class BlocagePlacesServiceImplTest {
 
     static final LocalDateTime NOW = LocalDateTime.of(2030, 1, 1, 10, 0);

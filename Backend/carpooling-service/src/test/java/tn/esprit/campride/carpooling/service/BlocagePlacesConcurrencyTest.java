@@ -47,7 +47,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @DataJpaTest
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({BlocagePlacesServiceImpl.class, ValidationAutoConfiguration.class})
+@Import({BlocagePlacesServiceImpl.class, BlocageExpirationService.class, ValidationAutoConfiguration.class})
 class BlocagePlacesConcurrencyTest {
 
     static final LocalDateTime NOW = LocalDateTime.of(2030, 1, 1, 10, 0);
