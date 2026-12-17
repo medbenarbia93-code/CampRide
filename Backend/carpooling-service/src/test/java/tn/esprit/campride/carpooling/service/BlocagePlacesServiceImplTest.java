@@ -11,6 +11,7 @@ import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import tn.esprit.campride.carpooling.enums.StatutTrajet;
 import tn.esprit.campride.carpooling.exception.BlocageConflitException;
 import tn.esprit.campride.carpooling.exception.PlacesInsuffisantesException;
+import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
 import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
 import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
@@ -241,5 +242,78 @@ class BlocagePlacesServiceImplTest {
         b.setExpireAt(expireAt);
         b.setStatut(statut);
         blocageRepository.saveAndFlush(b);
+    }
+
+    // ---------- Phase 8C.1B: prix_total is DECIMAL(12,2), maximum 9999999999.99 ----------
+
+    private Trajet largeTrip(int seats, String price) {
+        vehicule.setPlaces(200); // capacity fixtures large enough for the quantities under test
+        vehiculeRepository.saveAndFlush(vehicule);
+        Trajet t = open(seats);
+        t.setPlacesTotales(seats);
+        t.setPrixParPlace(new BigDecimal(price));
+        return trajetRepository.saveAndFlush(t);
+    }
+
+    @Test
+    void total_atTheLimitWithMaximumPrice_100SeatsSucceeds() {
+        Trajet t = largeTrip(120, "99999999.99");
+
+        var r = service.bloquerPlaces(t.getId(), req(UUID.randomUUID(), 100));
+
+        assertThat(r.blocage().getPrixTotal()).isEqualByComparingTo("9999999999.00");
+        assertThat(trajetRepository.findById(t.getId()).orElseThrow().getPlacesDisponibles()).isEqualTo(20);
+    }
+
+    @Test
+    void total_overTheLimit_101SeatsAtMaximumPriceIsRejected() {
+        Trajet t = largeTrip(120, "99999999.99");
+
+        assertThatThrownBy(() -> service.bloquerPlaces(t.getId(), req(UUID.randomUUID(), 101)))
+                .isInstanceOf(TrajetInvalideException.class).hasMessageContaining("10099999998.99");
+    }
+
+    @Test
+    void total_exactlyTheMaximum_111SeatsSucceeds() {
+        Trajet t = largeTrip(111, "90090090.09"); // 111 x 90090090.09 = 9999999999.99
+
+        var r = service.bloquerPlaces(t.getId(), req(UUID.randomUUID(), 111));
+
+        assertThat(r.blocage().getPrixTotal()).isEqualByComparingTo("9999999999.99");
+        Trajet reloaded = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(reloaded.getPlacesDisponibles()).isZero();
+        assertThat(reloaded.getStatut()).isEqualTo(StatutTrajet.COMPLET);
+    }
+
+    @Test
+    void total_oneCentOverTheMaximum_125SeatsIsRejected() {
+        Trajet t = largeTrip(125, "80000000.00"); // 125 x 80000000.00 = 10000000000.00
+
+        assertThatThrownBy(() -> service.bloquerPlaces(t.getId(), req(UUID.randomUUID(), 125)))
+                .isInstanceOf(TrajetInvalideException.class);
+    }
+
+    @Test
+    void overflow_leavesSeatsStatusAndHoldsUnchanged_andIdempotencyStillWorks() {
+        Trajet t = largeTrip(126, "80000000.00");
+        UUID ok = UUID.randomUUID();
+        service.bloquerPlaces(t.getId(), req(ok, 1)); // a valid hold already exists
+
+        assertThatThrownBy(() -> service.bloquerPlaces(t.getId(), req(UUID.randomUUID(), 125))) // 10000000000.00
+                .isInstanceOf(TrajetInvalideException.class);
+
+        Trajet r = trajetRepository.findById(t.getId()).orElseThrow();
+        assertThat(r.getPlacesDisponibles()).isEqualTo(125);
+        assertThat(r.getStatut()).isEqualTo(StatutTrajet.PUBLIE);
+        assertThat(blocageRepository.count()).isEqualTo(1);
+        assertThat(service.bloquerPlaces(t.getId(), req(ok, 1)).cree()).isFalse(); // identical retry unaffected
+    }
+
+    @Test
+    void insufficientSeats_keepPrecedenceOverTheOverflowCheck() {
+        Trajet t = largeTrip(100, "99999999.99");
+
+        assertThatThrownBy(() -> service.bloquerPlaces(t.getId(), req(UUID.randomUUID(), 101)))
+                .isInstanceOf(PlacesInsuffisantesException.class);
     }
 }

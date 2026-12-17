@@ -8,6 +8,7 @@ import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import tn.esprit.campride.carpooling.enums.StatutTrajet;
 import tn.esprit.campride.carpooling.exception.BlocageConflitException;
 import tn.esprit.campride.carpooling.exception.PlacesInsuffisantesException;
+import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
 import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
 import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
@@ -27,6 +28,8 @@ import org.springframework.validation.annotation.Validated;
 public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
 
     static final long DUREE_BLOCAGE_MINUTES = 15;
+    /** Largest value of blocage_places.prix_total, DECIMAL(12,2). */
+    static final BigDecimal PRIX_TOTAL_MAX = new BigDecimal("9999999999.99");
 
     private final TrajetRepository trajetRepository;
     private final BlocagePlacesRepository blocageRepository;
@@ -77,6 +80,14 @@ public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
                     + trajet.getPlacesDisponibles() + " restantes, " + demandees + " demandees");
         }
 
+        // exact total from the locked trip's price; checked before any seat or hold is touched
+        BigDecimal prixTotal = trajet.getPrixParPlace().multiply(BigDecimal.valueOf(demandees))
+                .setScale(2, RoundingMode.HALF_UP);
+        if (prixTotal.compareTo(PRIX_TOTAL_MAX) > 0) {
+            throw new TrajetInvalideException("Prix total du blocage (" + prixTotal.toPlainString()
+                    + ") superieur au maximum autorise (" + PRIX_TOTAL_MAX.toPlainString() + ")");
+        }
+
         int restantes = trajet.getPlacesDisponibles() - demandees;
         trajet.setPlacesDisponibles(restantes);
         if (restantes == 0) {
@@ -88,8 +99,7 @@ public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
         blocage.setTrajet(trajet);
         blocage.setReservationId(dto.getReservationId());
         blocage.setNombrePlaces(demandees);
-        blocage.setPrixTotal(trajet.getPrixParPlace().multiply(BigDecimal.valueOf(demandees))
-                .setScale(2, RoundingMode.HALF_UP));
+        blocage.setPrixTotal(prixTotal);
         blocage.setExpireAt(now.plusMinutes(DUREE_BLOCAGE_MINUTES));
         blocage.setStatut(StatutBlocage.ACTIF);
         // flush now so a unique-constraint race on reservationId fails inside this transaction

@@ -16,6 +16,7 @@ import tn.esprit.campride.carpooling.dto.BlocageResponseDTO;
 import tn.esprit.campride.carpooling.exception.BlocageConflitException;
 import tn.esprit.campride.carpooling.exception.GlobalExceptionHandler;
 import tn.esprit.campride.carpooling.exception.PlacesInsuffisantesException;
+import tn.esprit.campride.carpooling.exception.TrajetInvalideException;
 import tn.esprit.campride.carpooling.exception.TrajetNotFoundException;
 import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import tn.esprit.campride.carpooling.service.IBlocagePlacesService;
@@ -104,6 +105,20 @@ class BlocagePlacesControllerTest {
                     .andExpect(status().is((Integer) c[1]))
                     .andExpect(jsonPath("$.status").value((Integer) c[1]));
         }
+    }
+
+    @Test
+    void totalOverflowReturns400WithTheStandardErrorBody() throws Exception {
+        doThrow(new TrajetInvalideException("Prix total du blocage (10099999999.99) superieur au maximum"))
+                .when(service).bloquerPlaces(any(), any());
+
+        mvc.perform(post("/api/trajets/{id}/blocages", trajetId).with(booking())
+                        .contentType(MediaType.APPLICATION_JSON).content(body(101)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("maximum")))
+                .andExpect(jsonPath("$.path").value("/api/trajets/" + trajetId + "/blocages"));
     }
 
     @Test
