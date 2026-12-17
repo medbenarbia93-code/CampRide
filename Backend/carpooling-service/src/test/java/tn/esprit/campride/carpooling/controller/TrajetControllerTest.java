@@ -51,7 +51,8 @@ class TrajetControllerTest {
     private final UUID trajetId = UUID.randomUUID();
 
     private org.springframework.test.web.servlet.request.RequestPostProcessor auth() {
-        return jwt().jwt(j -> j.subject(userId.toString()));
+        return jwt().jwt(j -> j.subject(userId.toString()))
+                .authorities(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_CONDUCTEUR"));
     }
 
     private TrajetResponseDTO response() {
@@ -161,8 +162,10 @@ class TrajetControllerTest {
 
     @Test
     void missingTokenReturns401AndInvalidSubjectReturns401() throws Exception {
-        mvc.perform(get("/api/trajets")).andExpect(status().isUnauthorized());
-        mvc.perform(delete("/api/trajets/{id}", trajetId).with(jwt().jwt(j -> j.subject("not-a-uuid"))))
+        mvc.perform(post("/api/trajets").contentType(MediaType.APPLICATION_JSON).content(validBody()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(delete("/api/trajets/{id}", trajetId).with(jwt().jwt(j -> j.subject("not-a-uuid"))
+                        .authorities(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_CONDUCTEUR"))))
                 .andExpect(status().isUnauthorized());
         verifyNoInteractions(service);
     }

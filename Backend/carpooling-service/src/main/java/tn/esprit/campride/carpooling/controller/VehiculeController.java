@@ -2,6 +2,7 @@ package tn.esprit.campride.carpooling.controller;
 
 import tn.esprit.campride.carpooling.dto.VehiculeRequestDTO;
 import tn.esprit.campride.carpooling.dto.VehiculeResponseDTO;
+import tn.esprit.campride.carpooling.exception.OperationNonAutoriseeException;
 import tn.esprit.campride.carpooling.security.AuthenticatedUser;
 import tn.esprit.campride.carpooling.service.IVehiculeService;
 import jakarta.validation.Valid;
@@ -37,7 +38,11 @@ public class VehiculeController {
     }
 
     @GetMapping("/api/utilisateurs/{id}/vehicules")
-    public ResponseEntity<List<VehiculeResponseDTO>> lister(@PathVariable UUID id) {
+    public ResponseEntity<List<VehiculeResponseDTO>> lister(@AuthenticationPrincipal Jwt jwt,
+                                                            @PathVariable UUID id) {
+        if (!AuthenticatedUser.id(jwt).equals(id)) {
+            throw new OperationNonAutoriseeException("Acces reserve au proprietaire des vehicules");
+        }
         return ResponseEntity.ok(vehiculeService.listerVehicules(id));
     }
 }

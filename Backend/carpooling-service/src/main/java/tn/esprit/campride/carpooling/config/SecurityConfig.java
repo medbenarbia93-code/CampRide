@@ -5,19 +5,24 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
 
-/** Stateless JWT resource server. Role-based rules are deferred to Phase 5. */
+/** Stateless JWT resource server. Keycloak realm roles drive authorization. */
 @Configuration
 public class SecurityConfig {
 
@@ -29,9 +34,14 @@ public class SecurityConfig {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers("/actuator/health/**", "/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html").permitAll()
-                        .anyRequest().authenticated())
+                        .requestMatchers(HttpMethod.GET, "/api/trajets", "/api/trajets/{id}").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/trajets", "/api/vehicules").hasRole("CONDUCTEUR")
+                        .requestMatchers(HttpMethod.PATCH, "/api/trajets/{id}").hasRole("CONDUCTEUR")
+                        .requestMatchers(HttpMethod.DELETE, "/api/trajets/{id}").hasRole("CONDUCTEUR")
+                        .requestMatchers(HttpMethod.GET, "/api/utilisateurs/{id}/vehicules").authenticated()
+                        .anyRequest().denyAll())
                 .oauth2ResourceServer(o -> o
-                        .jwt(Customizer.withDefaults())
+                        .jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter()))
                         .authenticationEntryPoint((req, res, ex) -> {
                             res.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
                             write(mapper, req.getRequestURI(), res, HttpStatus.UNAUTHORIZED,
@@ -40,6 +50,19 @@ public class SecurityConfig {
                         .accessDeniedHandler((req, res, ex) ->
                                 write(mapper, req.getRequestURI(), res, HttpStatus.FORBIDDEN, "Acces refuse")));
         return http.build();
+    }
+
+    /** Scope authorities (SCOPE_*) are preserved; realm roles are added as ROLE_*. */
+    static JwtAuthenticationConverter jwtAuthenticationConverter() {
+        JwtGrantedAuthoritiesConverter scopes = new JwtGrantedAuthoritiesConverter();
+        KeycloakRealmRoleConverter roles = new KeycloakRealmRoleConverter();
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(jwt -> {
+            Collection<GrantedAuthority> authorities = new ArrayList<>(scopes.convert(jwt));
+            authorities.addAll(roles.convert(jwt));
+            return authorities;
+        });
+        return converter;
     }
 
     private static void write(ObjectMapper mapper, String path, HttpServletResponse res, HttpStatus status,

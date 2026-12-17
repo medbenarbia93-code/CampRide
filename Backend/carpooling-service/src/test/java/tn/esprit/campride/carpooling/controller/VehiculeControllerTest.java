@@ -37,6 +37,11 @@ class VehiculeControllerTest {
 
     private final UUID userId = UUID.randomUUID();
 
+    private org.springframework.test.web.servlet.request.RequestPostProcessor driver() {
+        return jwt().jwt(j -> j.subject(userId.toString()))
+                .authorities(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_CONDUCTEUR"));
+    }
+
     private VehiculeResponseDTO response() {
         VehiculeResponseDTO r = new VehiculeResponseDTO();
         r.setId(UUID.randomUUID());
@@ -52,7 +57,7 @@ class VehiculeControllerTest {
     void ajouterReturns201UsingJwtSubjectAndIgnoringBodyOwner() throws Exception {
         when(service.ajouterVehicule(eq(userId), any())).thenReturn(response());
 
-        mvc.perform(post("/api/vehicules").with(jwt().jwt(j -> j.subject(userId.toString())))
+        mvc.perform(post("/api/vehicules").with(driver())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"marque\":\"Renault\",\"modele\":\"Clio\",\"plaque\":\"123 TUN 4567\","
                                 + "\"places\":4,\"proprietaireId\":\"" + UUID.randomUUID() + "\"}"))
@@ -64,7 +69,7 @@ class VehiculeControllerTest {
 
     @Test
     void ajouterRejectsInvalidBodyWith400() throws Exception {
-        mvc.perform(post("/api/vehicules").with(jwt().jwt(j -> j.subject(userId.toString())))
+        mvc.perform(post("/api/vehicules").with(driver())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"marque\":\" \",\"places\":0}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.details").isNotEmpty());
@@ -73,10 +78,9 @@ class VehiculeControllerTest {
 
     @Test
     void listerReturns200() throws Exception {
-        UUID owner = UUID.randomUUID();
-        when(service.listerVehicules(owner)).thenReturn(List.of(response()));
+        when(service.listerVehicules(userId)).thenReturn(List.of(response()));
 
-        mvc.perform(get("/api/utilisateurs/{id}/vehicules", owner).with(jwt().jwt(j -> j.subject(userId.toString()))))
+        mvc.perform(get("/api/utilisateurs/{id}/vehicules", userId).with(jwt().jwt(j -> j.subject(userId.toString()))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].marque").value("Renault"));
     }
