@@ -110,13 +110,7 @@ public class ReservationEventService {
         if (blocage.getStatut() == StatutBlocage.ACTIF || blocage.getStatut() == StatutBlocage.CONFIRME) {
             blocage.setStatut(StatutBlocage.LIBERE);
             // persisted quantity, never the event's; capped at capacity; reopening rules as for expiration
-            int disponibles = Math.min(trajet.getPlacesTotales(),
-                    trajet.getPlacesDisponibles() + blocage.getNombrePlaces());
-            trajet.setPlacesDisponibles(disponibles);
-            if (trajet.getStatut() == StatutTrajet.COMPLET && disponibles > 0
-                    && trajet.getDateDepart().isAfter(now)) {
-                trajet.setStatut(StatutTrajet.PUBLIE);
-            }
+            BlocageExpirationService.restituerPlaces(trajet, blocage.getNombrePlaces(), now);
             trajetRepository.saveAndFlush(trajet);
             blocageRepository.saveAndFlush(blocage);
             resultat = Resultat.LIBERE;

@@ -331,6 +331,17 @@ class ReservationEventServiceTest {
     }
 
     @Test
+    void confirmation_atTheExactExpirationInstant_isLate_oneNanoBeforeIsAccepted() {
+        Trajet t = trajet(2, StatutTrajet.PUBLIE);
+        BlocagePlaces due = hold(t, 1, StatutBlocage.ACTIF, NOW);
+        BlocagePlaces live = hold(t, 1, StatutBlocage.ACTIF, NOW.plusNanos(1));
+
+        assertThat(service.confirmer(confirmed(due))).isEqualTo(Resultat.REJETE_TARDIF);
+        assertThat(blocageRepository.findById(due.getId()).orElseThrow().getStatut()).isEqualTo(StatutBlocage.EXPIRE);
+        assertThat(service.confirmer(confirmed(live))).isEqualTo(Resultat.CONFIRME);
+    }
+
+    @Test
     void invalidPayloads_areRejectedBeforeAnyDatabaseWork() {
         UUID id = UUID.randomUUID();
         assertThatThrownBy(() -> service.confirmer(new ReservationConfirmedEvent(null, Instant.now(), id, id)))

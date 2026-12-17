@@ -1,5 +1,6 @@
 package tn.esprit.campride.carpooling.service;
 
+import tn.esprit.campride.carpooling.exception.TrajetStatutInvalideException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -232,5 +233,58 @@ class BlocageExpirationServiceTest {
 
         assertThatThrownBy(() -> blocageService.bloquerPlaces(t.getId(), dto))
                 .isInstanceOf(PlacesInsuffisantesException.class);
+    }
+
+    @Test
+    void sharedSeatRestoration_capsAtCapacityAndReopensOnlyStrictlyBeforeDeparture() {
+        Trajet departingNow = trajet(0, StatutTrajet.COMPLET, NOW);
+        BlocageExpirationService.restituerPlaces(departingNow, 2, NOW);
+        assertThat(departingNow.getPlacesDisponibles()).isEqualTo(2);
+        assertThat(departingNow.getStatut()).isEqualTo(StatutTrajet.COMPLET); // departure == now: already departed
+
+        Trajet departingSoon = trajet(0, StatutTrajet.COMPLET, NOW.plusNanos(1));
+        BlocageExpirationService.restituerPlaces(departingSoon, 1, NOW);
+        assertThat(departingSoon.getStatut()).isEqualTo(StatutTrajet.PUBLIE);
+
+        Trajet capped = trajet(3, StatutTrajet.PUBLIE, NOW.plusDays(1));
+        BlocageExpirationService.restituerPlaces(capped, 10, NOW);
+        assertThat(capped.getPlacesDisponibles()).isEqualTo(4);
+
+        Trajet stillFull = trajet(0, StatutTrajet.COMPLET, NOW.plusDays(1));
+        BlocageExpirationService.restituerPlaces(stillFull, 0, NOW);
+        assertThat(stillFull.getStatut()).isEqualTo(StatutTrajet.COMPLET); // nothing restored: stays full
+
+        Trajet cancelled = trajet(0, StatutTrajet.ANNULE, NOW.plusDays(1));
+        BlocageExpirationService.restituerPlaces(cancelled, 2, NOW);
+        assertThat(cancelled.getStatut()).isEqualTo(StatutTrajet.ANNULE); // never reopened
+    }
+
+    @Test
+    void holdExpiringExactlyNow_isExpired_oneNanoLaterIsNot() {
+        Trajet t = trajet(2, StatutTrajet.PUBLIE, NOW.plusDays(1));
+        BlocagePlaces due = hold(t, 1, StatutBlocage.ACTIF, NOW);
+        BlocagePlaces live = hold(t, 1, StatutBlocage.ACTIF, NOW.plusNanos(1));
+
+        assertThat(expiration.expirerPourTrajet(t.getId())).isEqualTo(1);
+
+        assertThat(statut(due)).isEqualTo(StatutBlocage.EXPIRE);
+        assertThat(statut(live)).isEqualTo(StatutBlocage.ACTIF);
+        assertThat(reload(t).getPlacesDisponibles()).isEqualTo(3);
+    }
+
+    @Test
+    void blockingExactlyAtDeparture_isRefused_oneNanoBeforeIsAllowed() {
+        Trajet departing = trajet(2, StatutTrajet.PUBLIE, NOW);
+        assertThatThrownBy(() -> blocageService.bloquerPlaces(departing.getId(), request(1)))
+                .isInstanceOf(TrajetStatutInvalideException.class);
+        Trajet upcoming = trajet(2, StatutTrajet.PUBLIE, NOW.plusNanos(1));
+        assertThat(blocageService.bloquerPlaces(upcoming.getId(), request(1)).cree()).isTrue();
+    }
+
+    private BlocageRequestDTO request(int places) {
+        BlocageRequestDTO d = new BlocageRequestDTO();
+        d.setReservationId(UUID.randomUUID());
+        d.setNombrePlaces(places);
+        return d;
     }
 }

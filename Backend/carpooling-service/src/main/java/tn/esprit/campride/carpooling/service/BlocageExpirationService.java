@@ -63,13 +63,22 @@ public class BlocageExpirationService {
 
         int aRestituer = dus.stream().mapToInt(BlocagePlaces::getNombrePlaces).sum();
         dus.forEach(b -> b.setStatut(StatutBlocage.EXPIRE));
-        int disponibles = Math.min(trajet.getPlacesTotales(), trajet.getPlacesDisponibles() + aRestituer);
+        restituerPlaces(trajet, aRestituer, now);
+        trajetRepository.saveAndFlush(trajet);
+        blocageRepository.saveAllAndFlush(dus);
+        return dus.size();
+    }
+
+    /**
+     * Gives seats back to a locked trip, never above its capacity, and reopens a full trip that has not
+     * departed yet (departure strictly after {@code now}). In-memory only: the caller owns the transaction,
+     * the locks and the save. Shared by hold expiration and reservation cancellation.
+     */
+    static void restituerPlaces(Trajet trajet, int places, LocalDateTime now) {
+        int disponibles = Math.min(trajet.getPlacesTotales(), trajet.getPlacesDisponibles() + places);
         trajet.setPlacesDisponibles(disponibles);
         if (trajet.getStatut() == StatutTrajet.COMPLET && disponibles > 0 && trajet.getDateDepart().isAfter(now)) {
             trajet.setStatut(StatutTrajet.PUBLIE);
         }
-        trajetRepository.saveAndFlush(trajet);
-        blocageRepository.saveAllAndFlush(dus);
-        return dus.size();
     }
 }

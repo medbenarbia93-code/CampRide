@@ -72,7 +72,7 @@ public class TrajetServiceImpl implements ITrajetService {
     @Override
     public List<TrajetResponseDTO> rechercherTrajets(TrajetSearchDTO filters) {
         TrajetSearchDTO f = filters != null ? filters : new TrajetSearchDTO();
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
 
         Specification<Trajet> spec = (root, query, cb) -> cb.and(
                 cb.equal(root.get("statut"), StatutTrajet.PUBLIE),
@@ -262,7 +262,7 @@ public class TrajetServiceImpl implements ITrajetService {
         if (t.getStatut() == StatutTrajet.ANNULE || t.getStatut() == StatutTrajet.TERMINE) {
             throw new TrajetStatutInvalideException("Trajet " + t.getStatut() + " : operation impossible");
         }
-        if (!t.getDateDepart().isAfter(LocalDateTime.now())) {
+        if (!t.getDateDepart().isAfter(LocalDateTime.now(clock))) { // read after the trip row lock
             throw new TrajetStatutInvalideException("Trajet deja parti : operation impossible");
         }
         return t;
@@ -274,8 +274,8 @@ public class TrajetServiceImpl implements ITrajetService {
         }
     }
 
-    private static void requireFutureDeparture(LocalDateTime dateDepart) {
-        if (!dateDepart.isAfter(LocalDateTime.now())) {
+    private void requireFutureDeparture(LocalDateTime dateDepart) {
+        if (!dateDepart.isAfter(LocalDateTime.now(clock))) {
             throw new TrajetInvalideException("La date de depart doit etre dans le futur");
         }
     }
