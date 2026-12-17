@@ -219,7 +219,7 @@ public class TrajetServiceImpl implements ITrajetService {
     }
 
     private Trajet loadModifiable(UUID id, UUID conducteurId) {
-        Trajet t = trajetRepository.findWithVehiculeById(id).orElseThrow(() -> new TrajetNotFoundException(id));
+        Trajet t = trajetRepository.findByIdForUpdate(id).orElseThrow(() -> new TrajetNotFoundException(id));
         if (!t.getConducteurId().equals(conducteurId)) {
             throw new OperationNonAutoriseeException("Seul le conducteur du trajet peut effectuer cette operation");
         }

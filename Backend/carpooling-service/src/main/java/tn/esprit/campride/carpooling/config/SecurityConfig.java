@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
@@ -22,12 +23,21 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
 
-/** Stateless JWT resource server. Keycloak realm roles drive authorization. */
+/**
+ * Stateless JWT resource server. Keycloak realm roles drive authorization.
+ *
+ * <p>Provisional Keycloak requirement for the internal seat-blocking endpoint: Booking Service
+ * authenticates with a client-credentials client whose access token carries the scope
+ * {@code carpooling.blocages.write} (authority {@code SCOPE_carpooling.blocages.write}). The authority
+ * is configurable through {@code carpooling.security.booking-service-authority}.
+ */
 @Configuration
 public class SecurityConfig {
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper mapper) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper mapper,
+                                    @Value("${carpooling.security.booking-service-authority:SCOPE_carpooling.blocages.write}")
+                                    String bookingServiceAuthority) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -39,6 +49,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PATCH, "/api/trajets/{id}").hasRole("CONDUCTEUR")
                         .requestMatchers(HttpMethod.DELETE, "/api/trajets/{id}").hasRole("CONDUCTEUR")
                         .requestMatchers(HttpMethod.GET, "/api/utilisateurs/{id}/vehicules").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/trajets/{id}/blocages")
+                        .hasAuthority(bookingServiceAuthority)
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(o -> o
                         .jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter()))

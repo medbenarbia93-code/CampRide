@@ -46,3 +46,8 @@ resilience4j:
     configs:
       default:
         timeout-duration: 5s
+carpooling:
+  security:
+    # Provisional: Booking Service's client-credentials token must carry the Keycloak scope
+    # "carpooling.blocages.write" (granted authority SCOPE_carpooling.blocages.write).
+    booking-service-authority: SCOPE_carpooling.blocages.write
