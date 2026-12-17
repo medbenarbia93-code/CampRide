@@ -4,6 +4,14 @@ spring:
   cloud:
     config:
       enabled: false
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 1000
+            read-timeout: 1500
   datasource:
     url: jdbc:h2:mem:carpooling_test;MODE=MySQL;DB_CLOSE_DELAY=-1
     username: sa
@@ -15,3 +23,16 @@ spring:
 eureka:
   client:
     enabled: false
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 2
+        minimum-number-of-calls: 2
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 60s
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 3s

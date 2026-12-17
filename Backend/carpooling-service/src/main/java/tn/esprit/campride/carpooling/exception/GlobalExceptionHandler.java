@@ -77,6 +77,14 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.CONFLICT, ex.getMessage(), req, List.of());
     }
 
+    @ExceptionHandler(ServiceUtilisateurIndisponibleException.class)
+    public ResponseEntity<ErrorResponseDTO> handleUserServiceUnavailable(ServiceUtilisateurIndisponibleException ex,
+                                                                         HttpServletRequest req) {
+        log.warn("Verification du conducteur impossible : {}", ex.getMessage());
+        return build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Service utilisateur indisponible, veuillez reessayer plus tard", req, List.of());
+    }
+
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ErrorResponseDTO> handleMethodNotAllowed(HttpRequestMethodNotSupportedException ex,
                                                                    HttpServletRequest req) {

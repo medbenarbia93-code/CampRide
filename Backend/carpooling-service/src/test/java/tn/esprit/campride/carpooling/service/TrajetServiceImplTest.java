@@ -20,6 +20,12 @@ import tn.esprit.campride.carpooling.exception.VehiculeNotFoundException;
 import tn.esprit.campride.carpooling.repository.EtapeRepository;
 import tn.esprit.campride.carpooling.repository.TrajetRepository;
 import tn.esprit.campride.carpooling.repository.VehiculeRepository;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+import tn.esprit.campride.carpooling.exception.ConducteurNonEligibleException;
+import tn.esprit.campride.carpooling.exception.ServiceUtilisateurIndisponibleException;
 import jakarta.validation.ConstraintViolationException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -31,12 +37,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 
 @DataJpaTest
 @Import({TrajetServiceImpl.class, ValidationAutoConfiguration.class})
 class TrajetServiceImplTest {
 
+    @MockBean DriverVerificationService driverVerificationService;
     @Autowired TrajetServiceImpl service;
     @Autowired TrajetRepository trajetRepository;
     @Autowired EtapeRepository etapeRepository;
@@ -139,6 +147,35 @@ class TrajetServiceImplTest {
         assertThat(r.getEtapes()).extracting("ville").containsExactly("Bizerte", "Beja");
         assertThat(trajetRepository.findById(r.getId())).isPresent();
         assertThat(etapeRepository.findByTrajetIdOrderByOrdreAsc(r.getId())).hasSize(2);
+    }
+
+    @Test
+    void publierTrajetVerifiesDriverAndNeverPersistsWhenVerificationFails() {
+        UUID driver = vehicule.getProprietaireId();
+        long before = trajetRepository.count();
+
+        doThrow(new ConducteurNonEligibleException("suspendu"))
+                .when(driverVerificationService).verifierConducteurActif(driver);
+        assertThatThrownBy(() -> service.publierTrajet(driver, publication(vehicule.getId(), 3)))
+                .isInstanceOf(ConducteurNonEligibleException.class);
+
+        doThrow(new ServiceUtilisateurIndisponibleException("panne", null))
+                .when(driverVerificationService).verifierConducteurActif(driver);
+        assertThatThrownBy(() -> service.publierTrajet(driver, publication(vehicule.getId(), 3)))
+                .isInstanceOf(ServiceUtilisateurIndisponibleException.class);
+
+        assertThat(trajetRepository.count()).isEqualTo(before);
+
+        doNothing().when(driverVerificationService).verifierConducteurActif(driver);
+        service.publierTrajet(driver, publication(vehicule.getId(), 3));
+        assertThat(trajetRepository.count()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void searchAndConsultationDoNotCallUserService() {
+        service.rechercherTrajets(new TrajetSearchDTO());
+        service.consulterTrajet(match.getId());
+        verifyNoInteractions(driverVerificationService);
     }
 
     @Test

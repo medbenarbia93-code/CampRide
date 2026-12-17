@@ -27,7 +27,10 @@ import java.util.UUID;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.validation.annotation.Validated;
 
 @Service
@@ -38,9 +41,18 @@ public class TrajetServiceImpl implements ITrajetService {
     private final TrajetRepository trajetRepository;
     private final EtapeRepository etapeRepository;
     private final VehiculeRepository vehiculeRepository;
+    private final DriverVerificationService driverVerificationService;
+    private final TransactionTemplate readTx;
+    private final TransactionTemplate writeTx;
 
     public TrajetServiceImpl(TrajetRepository trajetRepository, EtapeRepository etapeRepository,
-                             VehiculeRepository vehiculeRepository) {
+                             VehiculeRepository vehiculeRepository,
+                             DriverVerificationService driverVerificationService,
+                             PlatformTransactionManager transactionManager) {
+        this.readTx = new TransactionTemplate(transactionManager);
+        this.readTx.setReadOnly(true);
+        this.writeTx = new TransactionTemplate(transactionManager);
+        this.driverVerificationService = driverVerificationService;
         this.trajetRepository = trajetRepository;
         this.etapeRepository = etapeRepository;
         this.vehiculeRepository = vehiculeRepository;
@@ -92,9 +104,23 @@ public class TrajetServiceImpl implements ITrajetService {
         return toDetailDto(trajet);
     }
 
+    /**
+     * Not transactional itself (SUPPORTS: no transaction is opened, an outer one is joined): the remote
+     * driver check must not hold a database connection. Local rules are validated before the call (fail
+     * fast, no useless remote call) and re-validated inside the short write transaction.
+     */
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.SUPPORTS)
     public TrajetResponseDTO publierTrajet(UUID conducteurId, TrajetRequestDTO dto) {
+        readTx.executeWithoutResult(status -> prepare(conducteurId, dto));
+        driverVerificationService.verifierConducteurActif(conducteurId);
+        return writeTx.execute(status -> persist(conducteurId, dto));
+    }
+
+    private record Publication(Vehicule vehicule, String depart, String destination, List<EtapeRequestDTO> etapes) {
+    }
+
+    private Publication prepare(UUID conducteurId, TrajetRequestDTO dto) {
         Vehicule vehicule = vehiculeRepository.findById(dto.getVehiculeId())
                 .orElseThrow(() -> new VehiculeNotFoundException(dto.getVehiculeId()));
         requireVehiculeOwner(vehicule, conducteurId);
@@ -104,7 +130,15 @@ public class TrajetServiceImpl implements ITrajetService {
         requireFutureDeparture(dto.getDateDepart());
         requireDistinctCities(depart, destination);
         requireCapacity(dto.getPlacesTotales(), vehicule);
-        List<EtapeRequestDTO> etapes = validatedStops(dto.getEtapes(), dto.getDateDepart());
+        return new Publication(vehicule, depart, destination, validatedStops(dto.getEtapes(), dto.getDateDepart()));
+    }
+
+    private TrajetResponseDTO persist(UUID conducteurId, TrajetRequestDTO dto) {
+        Publication p = prepare(conducteurId, dto); // recheck mutable local state inside the write transaction
+        Vehicule vehicule = p.vehicule();
+        String depart = p.depart();
+        String destination = p.destination();
+        List<EtapeRequestDTO> etapes = p.etapes();
 
         Trajet t = new Trajet();
         t.setConducteurId(conducteurId);

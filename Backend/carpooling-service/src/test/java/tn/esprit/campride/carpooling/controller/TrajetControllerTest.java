@@ -86,6 +86,19 @@ class TrajetControllerTest {
     }
 
     @Test
+    void publierMapsDriverVerificationFailuresTo403And503() throws Exception {
+        doThrow(new tn.esprit.campride.carpooling.exception.ConducteurNonEligibleException("suspendu"))
+                .when(service).publierTrajet(any(), any());
+        mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON).content(validBody()))
+                .andExpect(status().isForbidden());
+
+        doThrow(new tn.esprit.campride.carpooling.exception.ServiceUtilisateurIndisponibleException("x", null))
+                .when(service).publierTrajet(any(), any());
+        mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON).content(validBody()))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.status").value(503));
+    }
+
+    @Test
     void publierRejectsInvalidBodyWith400() throws Exception {
         mvc.perform(post("/api/trajets").with(auth()).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest())
