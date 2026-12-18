@@ -2,16 +2,22 @@ package tn.esprit.campride.carpooling.mysql;
 
 import tn.esprit.campride.carpooling.CarpoolingServiceApplication;
 import tn.esprit.campride.carpooling.entity.BlocagePlaces;
+import tn.esprit.campride.carpooling.entity.EvenementTraite;
 import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
+import tn.esprit.campride.carpooling.repository.EvenementTraiteRepository;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URL;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.flywaydb.core.api.callback.Callback;
 import org.flywaydb.core.api.callback.Context;
 import org.flywaydb.core.api.callback.Event;
@@ -37,40 +43,95 @@ final class StartupSupport {
     }
 
     /**
-     * Test-only fault injection: while armed for a reservation id, the next BlocagePlacesRepository.saveAndFlush of
-     * that reservation fails, i.e. after the trip's seats were already decremented and flushed.
+     * Test-only fault injection: while armed, the first call of one repository method whose arguments match fails with
+     * the given exception, i.e. after whatever the transaction had already flushed. Disarmed by default.
      */
     static final class FaultInjection {
-        private static volatile UUID reservationId;
-        private static volatile RuntimeException failure;
+        private record Fault(Class<?> type, String method, Predicate<Object[]> when, RuntimeException failure) {
+        }
+
+        private static volatile Fault fault;
 
         private FaultInjection() {
         }
 
+        /** BlocagePlacesRepository.saveAndFlush of the hold of this reservation (seat blocking). */
         static void arm(UUID reservation, RuntimeException toThrow) {
-            reservationId = reservation;
-            failure = toThrow;
+            fault = new Fault(BlocagePlacesRepository.class, "saveAndFlush",
+                    a -> a[0] instanceof BlocagePlaces b && reservation.equals(b.getReservationId()), toThrow);
+        }
+
+        /** EvenementTraiteRepository.saveAndFlush of this event id: the ledger write, last step of an event. */
+        static void armLedger(UUID eventId, RuntimeException toThrow) {
+            fault = new Fault(EvenementTraiteRepository.class, "saveAndFlush",
+                    a -> a[0] instanceof EvenementTraite e && eventId.equals(e.getEventId()), toThrow);
+        }
+
+        /** BlocagePlacesRepository.saveAllAndFlush of holds of this trip: last step of an expiration. */
+        static void armExpirationSave(UUID trajetId, RuntimeException toThrow) {
+            fault = new Fault(BlocagePlacesRepository.class, "saveAllAndFlush", a -> {
+                for (Object o : (Iterable<?>) a[0]) {
+                    if (o instanceof BlocagePlaces b && trajetId.equals(b.getTrajet().getId())) {
+                        return true;
+                    }
+                }
+                return false;
+            }, toThrow);
         }
 
         static void disarm() {
-            reservationId = null;
-            failure = null;
+            fault = null;
         }
 
-        static BlocagePlacesRepository wrap(BlocagePlacesRepository delegate) {
-            return (BlocagePlacesRepository) Proxy.newProxyInstance(BlocagePlacesRepository.class.getClassLoader(),
-                    new Class<?>[] {BlocagePlacesRepository.class}, (proxy, method, args) -> {
-                        UUID armed = reservationId;
-                        if (armed != null && method.getName().equals("saveAndFlush") && args != null
-                                && args[0] instanceof BlocagePlaces b && armed.equals(b.getReservationId())) {
-                            throw failure;
+        static <T> T wrap(Class<T> type, T delegate) {
+            return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                    (proxy, method, args) -> {
+                        Fault armed = fault;
+                        if (armed != null && armed.type() == type && armed.method().equals(method.getName())
+                                && args != null && armed.when().test(args)) {
+                            fault = null; // one shot
+                            throw armed.failure();
                         }
                         try {
                             return method.invoke(delegate, args);
                         } catch (InvocationTargetException e) {
                             throw e.getCause();
                         }
-                    });
+                    }));
+        }
+    }
+
+    /** The application's Clock, switchable to a fixed instant by the test; the system clock when not set. */
+    static final class TestClock extends Clock {
+        private static volatile Instant fixed;
+        private final Clock base;
+
+        TestClock(Clock base) {
+            this.base = base;
+        }
+
+        static void set(Instant instant) {
+            fixed = instant;
+        }
+
+        static void reset() {
+            fixed = null;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return base.getZone();
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return new TestClock(base.withZone(zone));
+        }
+
+        @Override
+        public Instant instant() {
+            Instant f = fixed;
+            return f != null ? f : base.instant();
         }
     }
 
@@ -89,7 +150,13 @@ final class StartupSupport {
 
                 @Override
                 public Object postProcessAfterInitialization(Object bean, String beanName) {
-                    return bean instanceof BlocagePlacesRepository repo ? FaultInjection.wrap(repo) : bean;
+                    if (bean instanceof BlocagePlacesRepository repo) {
+                        return FaultInjection.wrap(BlocagePlacesRepository.class, repo);
+                    }
+                    if (bean instanceof EvenementTraiteRepository repo) {
+                        return FaultInjection.wrap(EvenementTraiteRepository.class, repo);
+                    }
+                    return bean instanceof Clock clock && !(bean instanceof TestClock) ? new TestClock(clock) : bean;
                 }
             };
         }

@@ -130,6 +130,39 @@ final class ConcurrencyEnv implements AutoCloseable {
                 Integer.class);
     }
 
+    String holdStatut(UUID reservationId) {
+        return verify.queryForObject("select statut from blocage_places where reservation_id = ?", String.class,
+                reservationId.toString());
+    }
+
+    /** Seats of ACTIF and CONFIRME holds: what the trip's availability must account for. */
+    int committedSeats(UUID trajetId) {
+        return verify.queryForObject("select coalesce(sum(nombre_places), 0) from blocage_places "
+                + "where trajet_id = ? and statut in ('ACTIF', 'CONFIRME')", Integer.class, trajetId.toString());
+    }
+
+    int ledger(UUID eventId) {
+        return verify.queryForObject("select count(*) from evenement_traite where event_id = ?", Integer.class,
+                eventId.toString());
+    }
+
+    int ledgerForReservation(UUID reservationId) {
+        return verify.queryForObject("select count(*) from evenement_traite where reservation_id = ?", Integer.class,
+                reservationId.toString());
+    }
+
+    /** Waits (bounded, polling InnoDB's own wait list) until n transactions are blocked on a row lock. */
+    boolean awaitLockWaiters(int n, int seconds) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (System.nanoTime() < deadline) {
+            if (lockWaiters() >= n) {
+                return true;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
+        return lockWaiters() >= n;
+    }
+
     // ---------------------------------------------------------------- racing
 
     /** Runs the tasks on separate threads (one pooled connection each), released together; returns result or Throwable. */

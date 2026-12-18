@@ -84,41 +84,6 @@ class MySqlSeatLockTimeoutIT {
                 .content("{\"reservationId\":\"" + reservation + "\",\"nombrePlaces\":1}")).andReturn();
     }
 
-    /** Holds the trip row lock (the locking read the service uses) in an uncommitted transaction until released. */
-    private static final class Holder implements AutoCloseable {
-        final CountDownLatch locked = new CountDownLatch(1);
-        final CountDownLatch release = new CountDownLatch(1);
-        final ExecutorService pool = Executors.newSingleThreadExecutor();
-        final Future<?> done;
-
-        Holder(ConcurrencyEnv e, UUID trajetId) throws Exception {
-            TransactionTemplate tx = new TransactionTemplate(e.bean(PlatformTransactionManager.class));
-            TrajetRepository repo = e.bean(TrajetRepository.class);
-            done = pool.submit(() -> tx.execute(status -> {
-                repo.findByIdForUpdate(trajetId).orElseThrow();
-                locked.countDown();
-                try {
-                    release.await(SAFETY_SECONDS + 30, TimeUnit.SECONDS);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                }
-                return null;
-            }));
-            assertThat(locked.await(30, TimeUnit.SECONDS)).as("holder owns the row lock").isTrue();
-        }
-
-        @Override
-        public void close() throws Exception {
-            release.countDown();
-            try {
-                done.get(30, TimeUnit.SECONDS);
-            } finally {
-                pool.shutdownNow();
-                pool.awaitTermination(30, TimeUnit.SECONDS);
-            }
-        }
-    }
-
     private static Callable<Object> timed(Callable<Object> call) {
         return () -> {
             long start = System.nanoTime();
@@ -188,7 +153,7 @@ class MySqlSeatLockTimeoutIT {
         long timeoutsBefore = env.lockTimeouts();
 
         List<Object> outcomes;
-        try (Holder holder = new Holder(env, trajetId)) {
+        try (RowLockHolder holder = new RowLockHolder(env, trajetId)) {
             outcomes = ConcurrencyEnv.race(List.of(
                     timed(() -> service.bloquerPlaces(trajetId, ConcurrencyEnv.req(UUID.randomUUID(), 1))),
                     timed(() -> service.bloquerPlaces(trajetId, ConcurrencyEnv.req(UUID.randomUUID(), 1))),
@@ -250,7 +215,7 @@ class MySqlSeatLockTimeoutIT {
             Trajet t = custom.trajet(2);
             IBlocagePlacesService service = custom.bean(IBlocagePlacesService.class);
             Timed timed;
-            try (Holder holder = new Holder(custom, t.getId())) {
+            try (RowLockHolder holder = new RowLockHolder(custom, t.getId())) {
                 timed = (Timed) timed(() -> service.bloquerPlaces(t.getId(), ConcurrencyEnv.req(UUID.randomUUID(), 1)))
                         .call();
             }
