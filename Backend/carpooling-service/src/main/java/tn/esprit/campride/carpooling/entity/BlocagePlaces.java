@@ -2,6 +2,8 @@ package tn.esprit.campride.carpooling.entity;
 
 import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -14,6 +16,8 @@ public class BlocagePlaces {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 36)
     private UUID id;
 
     @NotNull
@@ -22,7 +26,8 @@ public class BlocagePlaces {
     private Trajet trajet;
 
     @NotNull
-    @Column(name = "reservation_id", nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "reservation_id", nullable = false, length = 36)
     private UUID reservationId;
 
     @Min(1)

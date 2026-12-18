@@ -7,15 +7,15 @@ import jakarta.validation.constraints.Positive;
 public class VehiculeRequestDTO {
 
     @NotBlank
-    @Size(max = 255)
+    @Size(max = 100)
     private String marque;
 
     @NotBlank
-    @Size(max = 255)
+    @Size(max = 100)
     private String modele;
 
     @NotBlank
-    @Size(max = 255)
+    @Size(max = 50)
     private String plaque;
 
     @Positive

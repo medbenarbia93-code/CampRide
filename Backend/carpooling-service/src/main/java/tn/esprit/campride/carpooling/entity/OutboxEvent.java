@@ -2,6 +2,8 @@ package tn.esprit.campride.carpooling.entity;
 
 import tn.esprit.campride.carpooling.enums.StatutOutbox;
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -22,10 +24,12 @@ public class OutboxEvent {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "event_id", nullable = false, updatable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "event_id", nullable = false, updatable = false, length = 36)
     private UUID eventId;
 
-    @Column(name = "aggregate_id", nullable = false, updatable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "aggregate_id", nullable = false, updatable = false, length = 36)
     private UUID aggregateId;
 
     @Column(name = "event_type", nullable = false, updatable = false, length = 50)

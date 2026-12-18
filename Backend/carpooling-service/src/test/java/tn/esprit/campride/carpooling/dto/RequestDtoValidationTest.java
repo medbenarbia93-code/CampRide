@@ -126,14 +126,14 @@ class RequestDtoValidationTest {
         assertThat(fields(VALIDATOR.validate(withStop))).containsExactly("etapes[0].ville");
 
         VehiculeRequestDTO v = new VehiculeRequestDTO();
-        v.setMarque(text(255));
-        v.setModele(text(255));
-        v.setPlaque(text(255));
+        v.setMarque(text(100)); // VARCHAR(100)
+        v.setModele(text(100)); // VARCHAR(100)
+        v.setPlaque(text(50)); // VARCHAR(50)
         v.setPlaces(4);
         assertThat(VALIDATOR.validate(v)).isEmpty();
-        v.setMarque(text(256));
-        v.setModele(text(256));
-        v.setPlaque(text(256));
+        v.setMarque(text(101));
+        v.setModele(text(101));
+        v.setPlaque(text(51));
         assertThat(fields(VALIDATOR.validate(v))).containsExactly("marque", "modele", "plaque");
     }
 

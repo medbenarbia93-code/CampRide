@@ -1,6 +1,8 @@
 package tn.esprit.campride.carpooling.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.validation.constraints.NotNull;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -13,10 +15,13 @@ public class EvenementTraite {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 36)
     private UUID id;
 
     @NotNull
-    @Column(name = "event_id", nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "event_id", nullable = false, length = 36)
     private UUID eventId;
 
     @NotNull
@@ -24,7 +29,8 @@ public class EvenementTraite {
     private String type;
 
     @NotNull
-    @Column(nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(nullable = false, length = 36)
     private UUID reservationId;
 
     @NotNull
