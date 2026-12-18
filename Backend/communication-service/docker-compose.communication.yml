@@ -1,0 +1,47 @@
+# Pour tester le service seul :  docker compose -f docker-compose.communication.yml up --build
+# (Keycloak n'est pas inclus : les endpoints protégés demandent un vrai JWT du realm "campride".
+#  Sans Keycloak, utilise les tests (mvn verify) et la console RabbitMQ pour publier des événements.)
+#
+# Dans le docker-compose.yml commun, ajouter seulement le bloc "communication-service"
+# + la base communication_db (voir README.md).
+services:
+  communication-db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: communication_db
+    ports:
+      - "3309:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # console : guest / guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 10
+
+  communication-service:
+    build: .
+    ports:
+      - "8087:8087"
+    environment:
+      DB_HOST: communication-db
+      DB_USER: root
+      DB_PASSWORD: root
+      RABBIT_HOST: rabbitmq
+      KEYCLOAK_ISSUER: http://host.docker.internal:8080/realms/campride
+      EUREKA_URL: http://host.docker.internal:8761/eureka
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      communication-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
