@@ -1,6 +1,8 @@
 spring:
   config:
     import: ""
+  flyway:
+    enabled: false # H2 tests build their schema with Hibernate; migrations are tested on MySQL only
   cloud:
     config:
       enabled: false

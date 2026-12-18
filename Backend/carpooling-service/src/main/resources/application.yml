@@ -1,6 +1,9 @@
 spring:
   application:
     name: carpooling-service
+  flyway:
+    # Migrations (db/migration) are not run at startup yet; ddl-auto stays as is until the switch-over phase.
+    enabled: false
   config:
     import: "optional:configserver:http://localhost:8888"
   datasource:
