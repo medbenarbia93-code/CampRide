@@ -39,7 +39,21 @@ public class MigrationPreflightCallback implements Callback {
 
     @Override
     public void handle(Event event, Context context) {
-        Connection c = context.getConnection();
+        check(context.getConnection());
+    }
+
+    @Override
+    public String getCallbackName() {
+        return "carpooling-v2-preflight";
+    }
+
+    /**
+     * The read-only data checks themselves. Also used by {@link LegacySchemaBaseline} before it writes the baseline
+     * metadata, so that an unsafe legacy database is rejected while it is still completely unmodified.
+     *
+     * @throws FlywayException if V2 cannot be applied safely
+     */
+    public static void check(Connection c) {
         try {
             long duplicates = scalar(c, "select count(*) from (select reservation_id from blocage_places "
                     + "group by reservation_id having count(*) > 1) d");
@@ -51,7 +65,8 @@ public class MigrationPreflightCallback implements Callback {
             if (holds > 0) {
                 throw new FlywayException("V2 preflight failed: blocage_places holds " + holds + " row(s) without "
                         + "a reliable historical price (prix_total is NOT NULL and no price is invented); "
-                        + "resolve them manually, e.g. archive the table content (nothing was changed)");
+                        + "do not delete them: they must be reconciled with Booking Service and migrated by a "
+                        + "dedicated, reviewed data migration (nothing was changed)");
             }
             long existing = scalar(c, "select count(*) from information_schema.tables where table_schema = "
                     + "database() and table_name in ('outbox_event', 'evenement_traite')");
@@ -62,11 +77,6 @@ public class MigrationPreflightCallback implements Callback {
         } catch (SQLException e) {
             throw new FlywayException("V2 preflight could not inspect the data: " + e.getMessage(), e);
         }
-    }
-
-    @Override
-    public String getCallbackName() {
-        return "carpooling-v2-preflight";
     }
 
     private static long scalar(Connection c, String sql) throws SQLException {

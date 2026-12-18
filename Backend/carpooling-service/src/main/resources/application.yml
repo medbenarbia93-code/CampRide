@@ -2,8 +2,13 @@ spring:
   application:
     name: carpooling-service
   flyway:
-    # Migrations (db/migration) are not run at startup yet; ddl-auto stays as is until the switch-over phase.
-    enabled: false
+    # Flyway owns the schema (db/migration, applied before JPA starts); see "Migrations de base de données" in README.md
+    enabled: true
+    baseline-on-migrate: false   # a non-empty, unversioned schema is never adopted implicitly (see carpooling.migration)
+    clean-disabled: true
+    validate-on-migrate: true
+    fail-on-missing-locations: true
+    locations: classpath:db/migration
   config:
     import: "optional:configserver:http://localhost:8888"
   datasource:
@@ -12,7 +17,7 @@ spring:
     password: ${MYSQL_PASSWORD:campride}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate   # Hibernate only checks the schema; it never creates or alters it
   cloud:
     openfeign:
       circuitbreaker:
@@ -65,6 +70,10 @@ resilience4j:
       default:
         timeout-duration: 5s
 carpooling:
+  migration:
+    # One-time opt-in: verify, then baseline at version 1, a database created by the shared infra/mysql/init.sql.
+    # Disabled by default; back up the database first and turn it off again after the first successful start.
+    legacy-baseline: ${CARPOOLING_MIGRATION_LEGACY_BASELINE:false}
   security:
     # Provisional: Booking Service's client-credentials token must carry the Keycloak scope
     # "carpooling.blocages.write" (granted authority SCOPE_carpooling.blocages.write).

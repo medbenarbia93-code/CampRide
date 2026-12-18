@@ -36,6 +36,11 @@ class MySqlMigrationSafetyIT {
         LegacySchemaBaseline.baseline(MigrationSupport.flyway(database), MigrationSupport.dataSource(database));
     }
 
+    /** Bypasses the verified baseline, to prove the V2 callback is an independent second line of defence. */
+    private void rawBaseline() {
+        MigrationSupport.flyway(database).baseline();
+    }
+
     private void seedTrip() {
         jdbc.update("insert into vehicule values ('11111111-1111-1111-1111-111111111111', "
                 + "'22222222-2222-2222-2222-222222222222', 'Renault', 'Clio', '123 TUN 4567', 4)");
@@ -104,7 +109,7 @@ class MySqlMigrationSafetyIT {
         seedTrip();
         hold("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "99999999-9999-9999-9999-999999999999");
         hold("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "99999999-9999-9999-9999-999999999999");
-        baseline();
+        rawBaseline();
 
         assertThatThrownBy(() -> MigrationSupport.flyway(database).migrate())
                 .satisfies(e -> assertThat(MigrationSupport.chain(e)).contains("V2 preflight failed")
@@ -118,7 +123,7 @@ class MySqlMigrationSafetyIT {
         legacy();
         seedTrip();
         hold("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "99999999-9999-9999-9999-999999999999");
-        baseline();
+        rawBaseline();
 
         assertThatThrownBy(() -> MigrationSupport.flyway(database).migrate())
                 .satisfies(e -> assertThat(MigrationSupport.chain(e)).contains("V2 preflight failed")
@@ -134,10 +139,29 @@ class MySqlMigrationSafetyIT {
     }
 
     @Test
+    void verifiedBaseline_rejectsDuplicateReservationsAndHolds_beforeWritingAnyMetadata() {
+        legacy();
+        seedTrip();
+        hold("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "99999999-9999-9999-9999-999999999999");
+        hold("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "99999999-9999-9999-9999-999999999999");
+
+        assertThatThrownBy(this::baseline).isInstanceOf(FlywayException.class)
+                .hasMessageContaining("V2 preflight failed").hasMessageContaining("reservation_id");
+
+        jdbc.update("delete from blocage_places where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'");
+        assertThatThrownBy(this::baseline).isInstanceOf(FlywayException.class)
+                .hasMessageContaining("without a reliable historical price");
+
+        assertThat(jdbc.queryForObject("select count(*) from information_schema.tables where table_schema = ? "
+                + "and table_name = 'flyway_schema_history'", Integer.class, database)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from blocage_places", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
     void preExistingV2Tables_blockV2() {
         legacy();
         seedTrip();
-        baseline();
+        rawBaseline();
         jdbc.execute("create table outbox_event (id int primary key)");
 
         assertThatThrownBy(() -> MigrationSupport.flyway(database).migrate())

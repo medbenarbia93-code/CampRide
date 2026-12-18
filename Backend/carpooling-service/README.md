@@ -25,4 +25,34 @@
 - **Consomme** : ReservationConfirmed (confirme le blocage), ReservationCancelled (libère les places).
 - **Si un service appelé est indisponible** : Si User Service est indisponible, la publication d'un trajet répond 503 (circuit breaker) ; la recherche et la consultation restent disponibles car elles ne dépendent d'aucun autre service.
 
+## Migrations de base de données (Flyway)
+
+Flyway gère le schéma de `carpooling_db` (`src/main/resources/db/migration`, V1 = tables d'origine de `init.sql`, V2 = schéma complet). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier V1/V2 une fois appliquées : ajouter une migration V3.
+
+### Démarrage normal
+- **Base vide** : V1 puis V2 sont appliquées automatiquement.
+- **Base déjà gérée par Flyway** : seules les migrations en attente sont appliquées, puis le service démarre (les blocages existants ne gênent pas un redémarrage). Une migration appliquée puis modifiée, ou échouée, arrête le démarrage ; rien n'est réparé automatiquement.
+
+### Premier démarrage sur un schéma créé par `infra/mysql/init.sql`
+Une base non vide **sans historique Flyway** est refusée par défaut (aucune modification). Pour l'adopter, une seule fois :
+1. **Sauvegarder la base** (`mysqldump --single-transaction carpooling_db > carpooling_db.sql`), et arrêter toute autre instance du service.
+2. Démarrer avec `CARPOOLING_MIGRATION_LEGACY_BASELINE=true` (ou `carpooling.migration.legacy-baseline=true`).
+3. Le service vérifie que le schéma est exactement celui de `init.sql` (tables, colonnes, types, clés étrangères, InnoDB ; tout UUID `BINARY(16)` ou table inconnue est refusé), puis que les données permettent V2, et seulement alors écrit la ligne de baseline (version 1) et applique V2.
+4. Après le premier démarrage réussi, **retirer** l'option (elle est ignorée sur une base déjà gérée, mais ne doit pas rester activée).
+
+### Blocages historiques refusés
+V2 ajoute `blocage_places.prix_total NOT NULL`. Aucun prix historique fiable n'existe dans cette base : le service **n'invente jamais de prix et ne supprime jamais de ligne**. Si `blocage_places` contient des lignes, ou des `reservation_id` en double, le démarrage échoue avant toute modification (aucune ligne de baseline n'est écrite) et la base reste inchangée.
+
+Ces blocages historiques ne doivent **pas** être supprimés pour « débloquer » la migration : ils représentent des places réservées ou en cours de réservation. Ils doivent d'abord être **réconciliés avec le Booking Service** (source de vérité des réservations et des montants), puis traités par une **migration de données dédiée** (revue et validée à part, avec sauvegarde préalable), qui renseigne un prix réel et vérifié pour chaque blocage conservé. La migration de schéma ne reprend qu'après cette réconciliation. Le contrôle préalable de V2 rejette donc aujourd'hui **tout** blocage existant, sans exception ; les données historiques exigent une procédure de migration distincte, qui n'existe pas encore dans ce module. En attendant, l'ancien schéma et ses données restent intacts et la version précédente du service peut continuer à tourner.
+
+Seule une base de **développement jetable**, dont les données sont inutiles, peut être simplement recréée (supprimer la base puis démarrer sur une base vide : V1 puis V2). Ne jamais le faire sur une base partagée, de test d'intégration durable ou de production.
+
+### Tests d'intégration MySQL
+Nécessitent Docker (conteneurs `mysql:8.4` jetables, jamais une base existante). Les tests H2 par défaut n'utilisent pas Flyway.
+
+```bash
+mvn test                # tests H2 uniquement
+mvn -Pmysql-it test     # tests H2 + tests MySQL (MySql*IT : audit du schéma, migrations, démarrage Spring Boot réel)
+```
+
 > État : projet Spring Boot initialisé (pas de logique métier à ce stade).

@@ -56,13 +56,19 @@ public final class LegacySchemaBaseline {
     private LegacySchemaBaseline() {
     }
 
-    /** Verifies the schema, then baselines the (not yet versioned) database at version 1. */
+    /** Verifies the schema and the data V2 depends on, then baselines the (not yet versioned) database at version 1. */
     public static void baseline(Flyway flyway, DataSource dataSource) {
         String baselineVersion = flyway.getConfiguration().getBaselineVersion().getVersion();
         if (!"1".equals(baselineVersion)) {
             throw new IllegalArgumentException("The init.sql schema is version 1, not " + baselineVersion);
         }
         verify(dataSource);
+        // unsafe data (duplicate reservations, holds without a price) is rejected BEFORE any metadata is written
+        try (Connection c = dataSource.getConnection()) {
+            MigrationPreflightCallback.check(c);
+        } catch (SQLException e) {
+            throw new FlywayException("Could not inspect the data to baseline: " + e.getMessage(), e);
+        }
         flyway.baseline();
     }
 
