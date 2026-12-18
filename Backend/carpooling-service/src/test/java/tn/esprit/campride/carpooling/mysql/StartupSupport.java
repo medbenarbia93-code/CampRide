@@ -1,12 +1,17 @@
 package tn.esprit.campride.carpooling.mysql;
 
 import tn.esprit.campride.carpooling.CarpoolingServiceApplication;
+import tn.esprit.campride.carpooling.entity.BlocagePlaces;
+import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.UUID;
 import org.flywaydb.core.api.callback.Callback;
 import org.flywaydb.core.api.callback.Context;
 import org.flywaydb.core.api.callback.Event;
@@ -31,6 +36,44 @@ final class StartupSupport {
     private StartupSupport() {
     }
 
+    /**
+     * Test-only fault injection: while armed for a reservation id, the next BlocagePlacesRepository.saveAndFlush of
+     * that reservation fails, i.e. after the trip's seats were already decremented and flushed.
+     */
+    static final class FaultInjection {
+        private static volatile UUID reservationId;
+        private static volatile RuntimeException failure;
+
+        private FaultInjection() {
+        }
+
+        static void arm(UUID reservation, RuntimeException toThrow) {
+            reservationId = reservation;
+            failure = toThrow;
+        }
+
+        static void disarm() {
+            reservationId = null;
+            failure = null;
+        }
+
+        static BlocagePlacesRepository wrap(BlocagePlacesRepository delegate) {
+            return (BlocagePlacesRepository) Proxy.newProxyInstance(BlocagePlacesRepository.class.getClassLoader(),
+                    new Class<?>[] {BlocagePlacesRepository.class}, (proxy, method, args) -> {
+                        UUID armed = reservationId;
+                        if (armed != null && method.getName().equals("saveAndFlush") && args != null
+                                && args[0] instanceof BlocagePlaces b && armed.equals(b.getReservationId())) {
+                            throw failure;
+                        }
+                        try {
+                            return method.invoke(delegate, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+        }
+    }
+
     /** Plain (not @Configuration) on purpose: it must never be picked up by component scanning of other tests. */
     static class Probe {
         @Bean
@@ -42,6 +85,11 @@ final class StartupSupport {
                         EVENTS.add("jpa-initializing");
                     }
                     return bean;
+                }
+
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) {
+                    return bean instanceof BlocagePlacesRepository repo ? FaultInjection.wrap(repo) : bean;
                 }
             };
         }
@@ -95,7 +143,6 @@ final class StartupSupport {
                 "--spring.datasource.url=" + MigrationSupport.url(database),
                 "--spring.datasource.username=" + AbstractMySqlIT.MYSQL.getUsername(),
                 "--spring.datasource.password=" + AbstractMySqlIT.MYSQL.getPassword(),
-                "--spring.datasource.hikari.maximum-pool-size=3",
                 "--server.port=0",
                 "--spring.main.banner-mode=off",
                 // external services stay out of the test
@@ -106,6 +153,9 @@ final class StartupSupport {
                 "--carpooling.blocages.expiration.enabled=false",
                 "--carpooling.outbox.publisher.enabled=false"));
         args.addAll(List.of(extra));
+        if (args.stream().noneMatch(a -> a.startsWith("--spring.datasource.hikari.maximum-pool-size="))) {
+            args.add("--spring.datasource.hikari.maximum-pool-size=3");
+        }
         return new SpringApplicationBuilder(CarpoolingServiceApplication.class, Probe.class)
                 .run(args.toArray(new String[0]));
     }
