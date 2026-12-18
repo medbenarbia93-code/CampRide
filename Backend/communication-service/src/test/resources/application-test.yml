@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:communication_test;MODE=MySQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: false   # pas de broker pendant les tests
