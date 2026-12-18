@@ -15,6 +15,10 @@ spring:
     url: jdbc:mysql://localhost:3306/carpooling_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}
     password: ${MYSQL_PASSWORD:campride}
+    hikari:
+      # Per-connection (session) row-lock wait; MySQL ignores the JPA lock timeout hint and would wait 50 s.
+      # Never touches the global setting. Requires MySQL: the H2 tests use their own datasource configuration.
+      connection-init-sql: SET SESSION innodb_lock_wait_timeout = ${CARPOOLING_LOCK_WAIT_SECONDS:5}
   jpa:
     hibernate:
       ddl-auto: validate   # Hibernate only checks the schema; it never creates or alters it

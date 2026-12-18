@@ -108,6 +108,51 @@ class BlocagePlacesControllerTest {
     }
 
     @Test
+    void rowLockFailuresReturn503WithRetryAfter_andNeverExposeDatabaseDetails() throws Exception {
+        String leak = "could not execute statement [Lock wait timeout exceeded; try restarting transaction] "
+                + "[select t1_0.id from trajet t1_0 where t1_0.id=? for update]";
+        RuntimeException[] failures = {
+                new CannotAcquireLockException(leak),
+                new org.springframework.dao.PessimisticLockingFailureException(leak,
+                        new RuntimeException("jdbc:mysql://secret-host/carpooling_db")),
+                new org.springframework.dao.DeadlockLoserDataAccessException(leak, null)};
+        for (RuntimeException failure : failures) {
+            doThrow(failure).when(service).bloquerPlaces(any(), any());
+            mvc.perform(post("/api/trajets/{id}/blocages", trajetId).with(booking())
+                            .contentType(MediaType.APPLICATION_JSON).content(body(1)))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                            .string("Retry-After", "1"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                            .contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.error").value("Service Unavailable"))
+                    .andExpect(jsonPath("$.message").value("Ressource temporairement verrouillee, veuillez reessayer"))
+                    .andExpect(jsonPath("$.path").value("/api/trajets/" + trajetId + "/blocages"))
+                    .andExpect(jsonPath("$.details").isEmpty())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                            .string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.anyOf(
+                                    org.hamcrest.Matchers.containsString("select"),
+                                    org.hamcrest.Matchers.containsString("jdbc"),
+                                    org.hamcrest.Matchers.containsString("Lock wait")))));
+        }
+    }
+
+    @Test
+    void otherErrorsKeepTheirStatusAndCarryNoRetryAfter() throws Exception {
+        for (RuntimeException e : new RuntimeException[] {new PlacesInsuffisantesException("plein"),
+                new TrajetStatutInvalideException("annule"), new BlocageConflitException("reuse"),
+                new org.springframework.dao.DataIntegrityViolationException("dup")}) {
+            doThrow(e).when(service).bloquerPlaces(any(), any());
+            mvc.perform(post("/api/trajets/{id}/blocages", trajetId).with(booking())
+                            .contentType(MediaType.APPLICATION_JSON).content(body(1)))
+                    .andExpect(status().isConflict())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                            .doesNotExist("Retry-After"));
+        }
+    }
+
+    @Test
     void totalOverflowReturns400WithTheStandardErrorBody() throws Exception {
         doThrow(new TrajetInvalideException("Prix total du blocage (10099999999.99) superieur au maximum"))
                 .when(service).bloquerPlaces(any(), any());

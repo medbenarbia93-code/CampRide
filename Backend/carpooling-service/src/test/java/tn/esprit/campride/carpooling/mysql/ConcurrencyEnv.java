@@ -42,8 +42,10 @@ final class ConcurrencyEnv implements AutoCloseable {
     private final long deadlocksBefore;
     private final long timeoutsBefore;
 
-    ConcurrencyEnv() {
-        ctx = StartupSupport.start(database, "--spring.datasource.hikari.maximum-pool-size=" + POOL);
+    ConcurrencyEnv(String... extraArgs) {
+        List<String> args = new ArrayList<>(List.of("--spring.datasource.hikari.maximum-pool-size=" + POOL));
+        args.addAll(List.of(extraArgs));
+        ctx = StartupSupport.start(database, args.toArray(new String[0]));
         deadlocksBefore = metric("lock_deadlocks");
         timeoutsBefore = metric("lock_timeouts");
     }

@@ -9,7 +9,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.TransientDataAccessException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -84,7 +86,20 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.CONFLICT, message, req, List.of());
     }
 
-    /** Lock timeouts, transient database errors and unavailable connections: safe to retry later. */
+    /**
+     * Row-lock wait timeout (innodb_lock_wait_timeout) or deadlock loser: the transaction was rolled back, nothing was
+     * written, and the same request may be retried shortly. Never retried here; no database detail is exposed.
+     */
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ResponseEntity<ErrorResponseDTO> handleLockFailure(PessimisticLockingFailureException ex,
+                                                              HttpServletRequest req) {
+        log.warn("Verrou de ligne indisponible sur {} : {}", req.getRequestURI(), ex.getClass().getSimpleName());
+        ResponseEntity<ErrorResponseDTO> base = build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Ressource temporairement verrouillee, veuillez reessayer", req, List.of());
+        return ResponseEntity.status(base.getStatusCode()).header(HttpHeaders.RETRY_AFTER, "1").body(base.getBody());
+    }
+
+    /** Transient database errors and unavailable connections: safe to retry later. */
     @ExceptionHandler({TransientDataAccessException.class, DataAccessResourceFailureException.class,
             CannotCreateTransactionException.class})
     public ResponseEntity<ErrorResponseDTO> handleInfrastructure(Exception ex, HttpServletRequest req) {

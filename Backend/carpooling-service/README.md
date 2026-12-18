@@ -55,4 +55,13 @@ mvn test                # tests H2 uniquement
 mvn -Pmysql-it test     # tests H2 + tests MySQL (MySql*IT : audit du schéma, migrations, démarrage Spring Boot réel)
 ```
 
+## Verrous de ligne MySQL (attente maximale)
+
+Les opérations sur un trajet (blocage de places, modification, annulation, expiration) prennent un verrou de ligne pessimiste (`SELECT ... FOR UPDATE`). MySQL ignore l'indice JPA `jakarta.persistence.lock.timeout` : sans configuration, une requête bloquée attendrait **50 s** (`innodb_lock_wait_timeout`) en monopolisant une connexion du pool.
+
+- `spring.datasource.hikari.connection-init-sql` exécute `SET SESSION innodb_lock_wait_timeout = <n>` sur **chaque connexion physique** du pool. Seule la session est modifiée : le réglage global de MySQL n'est jamais touché.
+- `<n>` vient de la variable d'environnement **`CARPOOLING_LOCK_WAIT_SECONDS`** (entier, défaut **5**).
+- Une requête qui dépasse l'attente échoue (transaction annulée, aucune écriture partielle) et l'API répond **HTTP 503** avec l'en-tête `Retry-After: 1` et le corps d'erreur habituel, sans détail SQL. Il n'y a aucune relance automatique : c'est au client de réessayer. Les conflits métier restent des 409.
+- Les tests H2 utilisent leur propre configuration de datasource et n'exécutent pas cette instruction.
+
 > État : projet Spring Boot initialisé (pas de logique métier à ce stade).

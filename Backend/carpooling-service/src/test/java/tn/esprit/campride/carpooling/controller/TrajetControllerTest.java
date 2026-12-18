@@ -215,6 +215,27 @@ class TrajetControllerTest {
     }
 
     @Test
+    void tripLockTimeoutOnUpdateOrCancellationReturns503WithRetryAfter() throws Exception {
+        doThrow(new org.springframework.dao.CannotAcquireLockException("Lock wait timeout exceeded"))
+                .when(service).modifierTrajet(any(), any(), any());
+        mvc.perform(patch("/api/trajets/{id}", trajetId).with(auth())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"prixParPlace\":20}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Retry-After", "1"))
+                .andExpect(jsonPath("$.status").value(503));
+
+        doThrow(new org.springframework.dao.CannotAcquireLockException("Lock wait timeout exceeded"))
+                .when(service).annulerTrajet(any(), any());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .delete("/api/trajets/{id}", trajetId).with(auth()))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Retry-After", "1"))
+                .andExpect(jsonPath("$.error").value("Service Unavailable"));
+    }
+
+    @Test
     void modifierReturns409WhenSeatsAreHeld() throws Exception {
         doThrow(new TrajetModificationBloqueeException("places reservees")).when(service)
                 .modifierTrajet(any(), any(), any());

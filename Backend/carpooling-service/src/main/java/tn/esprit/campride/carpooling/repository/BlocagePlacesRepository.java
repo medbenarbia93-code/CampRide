@@ -3,7 +3,6 @@ package tn.esprit.campride.carpooling.repository;
 import tn.esprit.campride.carpooling.entity.BlocagePlaces;
 import tn.esprit.campride.carpooling.enums.StatutBlocage;
 import jakarta.persistence.LockModeType;
-import jakarta.persistence.QueryHint;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -12,7 +11,6 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.query.Param;
 
 public interface BlocagePlacesRepository extends JpaRepository<BlocagePlaces, UUID> {
@@ -30,7 +28,6 @@ public interface BlocagePlacesRepository extends JpaRepository<BlocagePlaces, UU
 
     /** Locking read (sees the latest committed state); the trip row must already be locked. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "5000"))
     @Query("select b from BlocagePlaces b where b.reservationId = :reservationId")
     Optional<BlocagePlaces> findByReservationIdForUpdate(@Param("reservationId") UUID reservationId);
 
@@ -43,7 +40,6 @@ public interface BlocagePlacesRepository extends JpaRepository<BlocagePlaces, UU
 
     /** Due holds of one trip, locked in a stable (id) order; the trip row must already be locked. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "5000"))
     @Query("select b from BlocagePlaces b where b.trajet.id = :trajetId and b.statut = :statut "
             + "and b.expireAt <= :now order by b.id")
     List<BlocagePlaces> findExpiresForUpdate(@Param("trajetId") UUID trajetId,
