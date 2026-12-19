@@ -124,6 +124,44 @@ final class RabbitMqSupport implements AutoCloseable {
         return info == null ? -1 : info.getMessageCount();
     }
 
+    // ---------------------------------------------------------------- acknowledgements, connections (rabbitmqctl)
+
+    record QueueState(int ready, int unacknowledged, int consumers) {
+    }
+
+    /** Live counts from the broker itself (the management API's statistics lag by several seconds). */
+    QueueState queueState(String queue) {
+        String out = rabbitmqctl("-q", "list_queues", "name", "messages_ready", "messages_unacknowledged",
+                "consumers", "--no-table-headers");
+        for (String line : out.split("\\R")) {
+            String[] cols = line.trim().split("\\s+");
+            if (cols.length == 4 && cols[0].equals(queue)) {
+                return new QueueState(Integer.parseInt(cols[1]), Integer.parseInt(cols[2]), Integer.parseInt(cols[3]));
+            }
+        }
+        throw new IllegalStateException("queue not listed: " + queue + " in " + out);
+    }
+
+    /** The broker force-closes every client connection, so unacknowledged deliveries are requeued. */
+    void closeAllConnections() {
+        rabbitmqctl("close_all_connections", "closed by integration test");
+    }
+
+    private String rabbitmqctl(String... args) {
+        List<String> command = new ArrayList<>(List.of("rabbitmqctl"));
+        command.addAll(List.of(args));
+        try {
+            var result = container.execInContainer(command.toArray(new String[0]));
+            assertThat(result.getExitCode()).as(command + " : " + result.getStderr()).isZero();
+            return result.getStdout();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     // ---------------------------------------------------------------- management API
 
     /** GET on the management API with the throw-away broker's default account; null on 404. */

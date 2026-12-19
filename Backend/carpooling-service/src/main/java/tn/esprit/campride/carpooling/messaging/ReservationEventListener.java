@@ -15,7 +15,8 @@ import tn.esprit.campride.carpooling.service.ReservationEventService.Resultat;
 
 /**
  * Single consumer of the reservations queue (one queue, two routing keys, so one listener keeps ordering
- * simple). Errors are never swallowed: any failure propagates, the container retries (3 attempts) and the
+ * simple). The routing key alone selects the event type (only the two below; anything else is rejected); the body is
+ * parsed as that local DTO and producer type headers are ignored. Errors are never swallowed: any failure propagates, the container retries (3 attempts) and the
  * message is then dead-lettered. The only handled case is a unique-key collision proven to be a duplicate
  * delivery already committed by a concurrent consumer.
  */
@@ -32,7 +33,8 @@ public class ReservationEventListener {
         this.objectMapper = objectMapper;
     }
 
-    @RabbitListener(queues = ReservationMessagingConfig.QUEUE)
+    @RabbitListener(queues = ReservationMessagingConfig.QUEUE,
+            containerFactory = ReservationMessagingConfig.LISTENER_FACTORY)
     public void onMessage(Message message) throws IOException {
         String routingKey = message.getMessageProperties().getReceivedRoutingKey();
         if (ReservationMessagingConfig.RK_CONFIRMED.equals(routingKey)) {
