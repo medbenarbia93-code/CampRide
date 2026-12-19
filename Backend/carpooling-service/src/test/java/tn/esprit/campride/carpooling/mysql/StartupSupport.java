@@ -1,10 +1,14 @@
 package tn.esprit.campride.carpooling.mysql;
 
 import tn.esprit.campride.carpooling.CarpoolingServiceApplication;
+import tn.esprit.campride.carpooling.client.UserServiceClient;
+import tn.esprit.campride.carpooling.dto.UserResponseDTO;
 import tn.esprit.campride.carpooling.entity.BlocagePlaces;
 import tn.esprit.campride.carpooling.entity.EvenementTraite;
 import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
+import tn.esprit.campride.carpooling.repository.EtapeRepository;
 import tn.esprit.campride.carpooling.repository.EvenementTraiteRepository;
+import tn.esprit.campride.carpooling.repository.OutboxEventRepository;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -79,6 +83,11 @@ final class StartupSupport {
             }, toThrow);
         }
 
+        /** Generic one-shot fault on {@code type.method} when the arguments match. */
+        static void arm(Class<?> type, String method, Predicate<Object[]> when, RuntimeException toThrow) {
+            fault = new Fault(type, method, when, toThrow);
+        }
+
         static void disarm() {
             fault = null;
         }
@@ -99,6 +108,16 @@ final class StartupSupport {
                         }
                     }));
         }
+    }
+
+    private static UserServiceClient activeDriverUserService() {
+        return id -> {
+            UserResponseDTO user = new UserResponseDTO();
+            user.setKeycloakSubject(id.toString());
+            user.setStatut("ACTIF");
+            user.setRoles(List.of("CONDUCTEUR"));
+            return user;
+        };
     }
 
     /** The application's Clock, switchable to a fixed instant by the test; the system clock when not set. */
@@ -155,6 +174,15 @@ final class StartupSupport {
                     }
                     if (bean instanceof EvenementTraiteRepository repo) {
                         return FaultInjection.wrap(EvenementTraiteRepository.class, repo);
+                    }
+                    if (bean instanceof EtapeRepository repo) {
+                        return FaultInjection.wrap(EtapeRepository.class, repo);
+                    }
+                    if (bean instanceof OutboxEventRepository repo) {
+                        return FaultInjection.wrap(OutboxEventRepository.class, repo);
+                    }
+                    if (bean instanceof UserServiceClient) {
+                        return activeDriverUserService(); // User Service is an external boundary: never called
                     }
                     return bean instanceof Clock clock && !(bean instanceof TestClock) ? new TestClock(clock) : bean;
                 }
