@@ -141,6 +141,12 @@
           <artifactId>junit-jupiter</artifactId>
           <scope>test</scope>
         </dependency>
+        <!-- the RabbitMq*IT sources share the mysql test package, so they are compiled here too (not run) -->
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>rabbitmq</artifactId>
+          <scope>test</scope>
+        </dependency>
       </dependencies>
       <build>
         <plugins>
@@ -165,6 +171,64 @@
                 <configuration>
                   <includes>
                     <include>**/MySql*IT.java</include>
+                  </includes>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!--
+      Opt-in, needs Docker: mvn -Prabbitmq-it test. Disposable RabbitMQ (same image as docker-compose.yml) and MySQL
+      containers; runs the RabbitMq*IT classes next to the H2 tests. May be combined with mysql-it
+      (mvn -Pmysql-it,rabbitmq-it test): each profile then runs its own ITs.
+    -->
+    <profile>
+      <id>rabbitmq-it</id>
+      <properties>
+        <testcontainers.version>1.21.4</testcontainers.version>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>rabbitmq</artifactId>
+          <scope>test</scope>
+        </dependency>
+        <!-- the outbox lives in MySQL: same disposable container and Flyway infrastructure as mysql-it -->
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>mysql</artifactId>
+          <scope>test</scope>
+        </dependency>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>junit-jupiter</artifactId>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-compiler-plugin</artifactId>
+            <configuration>
+              <testExcludes combine.self="override"/>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>rabbitmq-integration</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>**/RabbitMq*IT.java</include>
                   </includes>
                 </configuration>
               </execution>
