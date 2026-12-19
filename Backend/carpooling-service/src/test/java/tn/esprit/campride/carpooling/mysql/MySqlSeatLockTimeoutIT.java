@@ -84,6 +84,38 @@ class MySqlSeatLockTimeoutIT {
                 .content("{\"reservationId\":\"" + reservation + "\",\"nombrePlaces\":1}")).andReturn();
     }
 
+    /**
+     * Strict per-request proof of a MySQL row lock wait timeout: somewhere in the cause chain (including the
+     * SQLException's next-exception chain) there is a java.sql.SQLException with vendor code 1205, SQLState 40001.
+     */
+    private static void assertMysqlLockWaitTimeout(String who, Throwable failure) {
+        java.sql.SQLException found = null;
+        java.util.Deque<Throwable> pending = new java.util.ArrayDeque<>();
+        java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        pending.add(failure);
+        while (!pending.isEmpty() && found == null) {
+            Throwable t = pending.poll();
+            if (!seen.add(t)) {
+                continue;
+            }
+            if (t instanceof java.sql.SQLException sql) {
+                if (sql.getErrorCode() == 1205) {
+                    found = sql;
+                }
+                if (sql.getNextException() != null) {
+                    pending.add(sql.getNextException());
+                }
+            }
+            if (t.getCause() != null) {
+                pending.add(t.getCause());
+            }
+        }
+        assertThat(found != null).as(who + ": MySQL error 1205 (lock wait timeout) in the cause chain of " + failure)
+                .isTrue();
+        assertThat(found.getSQLState()).as(who + ": SQLState").isEqualTo("40001");
+        assertThat(found.getMessage()).as(who + ": MySQL message").contains("Lock wait timeout exceeded");
+    }
+
     private static Callable<Object> timed(Callable<Object> call) {
         return () -> {
             long start = System.nanoTime();
@@ -171,16 +203,24 @@ class MySqlSeatLockTimeoutIT {
             assertThat(timed.millis()).as("worker " + i + " wait").isBetween(4_500L, 10_000L);
             if (i < 3) {
                 assertThat(timed.result()).isInstanceOf(org.springframework.dao.PessimisticLockingFailureException.class);
+                assertMysqlLockWaitTimeout("worker " + i, (Throwable) timed.result());
             }
         }
         MvcResult http = (MvcResult) ((Timed) outcomes.get(3)).result();
+        // the HTTP request: the exception MockMvc resolved (handled by GlobalExceptionHandler) carries MySQL's 1205 too
+        assertThat(http.getResolvedException()).as("exception resolved by the 503 handler").isNotNull();
+        assertThat(http.getResolvedException())
+                .isInstanceOf(org.springframework.dao.PessimisticLockingFailureException.class);
+        assertMysqlLockWaitTimeout("HTTP request", http.getResolvedException());
         assertThat(http.getResponse().getStatus()).isEqualTo(503);
         assertThat(http.getResponse().getHeader("Retry-After")).isEqualTo("1");
         assertThat(http.getResponse().getContentType()).startsWith("application/json");
         assertThat(http.getResponse().getContentAsString()).contains("\"status\":503")
                 .contains("Ressource temporairement verrouillee").doesNotContain("select ").doesNotContain("jdbc:")
                 .doesNotContain("Lock wait");
-        assertThat(env.lockTimeouts() - timeoutsBefore).isEqualTo(4);
+        // diagnostic only: MySQL's own timeout counters can lose increments when waiters time out together, so the
+        // proof that each of the four requests hit a lock wait timeout is the per-request error 1205 asserted above
+        long counterDelta = env.lockTimeouts() - timeoutsBefore;
         assertThat((Integer) outcomes.get(4)).as("four independent connections waiting on the row lock at once")
                 .isEqualTo(4);
 
@@ -198,7 +238,9 @@ class MySqlSeatLockTimeoutIT {
         assertThat(globalTimeout(env)).isEqualTo(globalTimeoutAtStart);
 
         ConcurrencyEnv.record("8b. blocked requests, default 5 s (3 service calls + 1 HTTP)", "1x",
-                "all failed after " + min + "-" + max + " ms; 4 transactions in LOCK WAIT at once; InnoDB timeouts +4");
+                "all failed after " + min + "-" + max + " ms; 4 transactions in LOCK WAIT at once; each of the 4 requests "
+                        + "carried MySQL error 1205 (SQLState 40001); InnoDB lock_timeouts counter +" + counterDelta
+                        + " (diagnostic only, may under-count)");
         ConcurrencyEnv.record("8b. HTTP response of the blocked request", "1x",
                 "503, Retry-After: 1, JSON error DTO, no SQL/JDBC detail");
         ConcurrencyEnv.record("8b. state after the timeouts", "1x",
