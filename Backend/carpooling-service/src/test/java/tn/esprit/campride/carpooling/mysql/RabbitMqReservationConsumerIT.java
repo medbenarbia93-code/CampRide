@@ -582,6 +582,132 @@ class RabbitMqReservationConsumerIT {
                 "accepted without occurredAt / motif and with an unknown field");
     }
 
+    // ------------------------------------------------------------------ proposed Booking payloads (extra fields)
+
+    /** The same JSON object with more members appended. */
+    private static String with(String json, String members) {
+        return json.substring(0, json.length() - 1) + "," + members + "}";
+    }
+
+    private static String userId() {
+        return "\"userId\":\"" + UUID.randomUUID() + "\"";
+    }
+
+    private static String recipients() {
+        return "\"recipients\":[\"" + UUID.randomUUID() + "\",\"" + UUID.randomUUID() + "\"]";
+    }
+
+    @Test
+    void bookingPayloads_withNotificationFields_areApplied_andDuplicatesHaveNoSecondEffect() {
+        Trajet t = env.trajet(3);
+        UUID r = hold(t, 2);
+        UUID confirmId = UUID.randomUUID();
+        UUID cancelId = UUID.randomUUID();
+        String confirm = with(confirmed(confirmId, r, t.getId()), userId());
+        String cancel = with(cancelled(cancelId, r, t.getId(), 2), userId() + "," + recipients());
+
+        deliverOk(CONFIRMED, confirm);
+        deliverOk(CONFIRMED, confirm);
+        assertThat(env.holdStatut(r)).isEqualTo("CONFIRME");
+        assertState(t, 1, "PUBLIE");
+
+        deliverOk(CANCELLED, cancel);
+        deliverOk(CANCELLED, cancel);
+        deliverOk(CONFIRMED, confirm); // redelivered after the cancellation: still just a duplicate
+        // same event, different notification fields: the eventId alone identifies it
+        deliverOk(CANCELLED, with(cancelled(cancelId, r, t.getId(), 2), userId() + ",\"recipients\":[]"));
+
+        assertThat(env.holdStatut(r)).isEqualTo("LIBERE");
+        assertState(t, 3, "PUBLIE");
+        assertThat(env.ledger(confirmId)).isEqualTo(1);
+        assertThat(env.ledger(cancelId)).isEqualTo(1);
+        assertThat(env.ledgerForReservation(r)).isEqualTo(2);
+        assertThat(dlqDepth()).isZero();
+        ConcurrencyEnv.record("B1. Booking payloads, confirm then cancel, with duplicates", "6 msgs",
+                "one ledger row per eventId, seats restored once, one attempt each, DLQ empty");
+        ConcurrencyEnv.record("[payload] Booking ReservationConfirmed accepted", "-", confirm);
+        ConcurrencyEnv.record("[payload] Booking ReservationCancelled accepted", "-", cancel);
+    }
+
+    /** Carpooling does not read the notification fields, so it cannot vouch for them: Communication has to. */
+    @Test
+    void bookingNotificationFields_areNotValidatedByCarpooling() {
+        Trajet t = env.trajet(3);
+        UUID r = hold(t, 2);
+        deliverOk(CONFIRMED, with(confirmed(UUID.randomUUID(), r, t.getId()), "\"userId\":\"not-a-uuid\""));
+        deliverOk(CANCELLED, with(cancelled(UUID.randomUUID(), r, t.getId(), 2),
+                "\"userId\":null,\"recipients\":\"not-an-array\""));
+        assertThat(env.holdStatut(r)).isEqualTo("LIBERE");
+        assertState(t, 3, "PUBLIE");
+        assertThat(dlqDepth()).isZero();
+        ConcurrencyEnv.record("B2. malformed userId / recipients", "2 msgs", "ignored; business effect applied");
+    }
+
+    @Test
+    void bookingPayloads_withInvalidBusinessFields_areStillDeadLettered() {
+        Trajet t = env.trajet(3);
+        UUID r = hold(t, 2);
+        int ledger = ledgerRows();
+        String confirm = with(confirmed(UUID.randomUUID(), r, t.getId()), userId());
+        String cancel = with(cancelled(UUID.randomUUID(), r, t.getId(), 2), userId() + "," + recipients());
+
+        record Case(String routingKey, String json) {
+        }
+        List<Case> cases = new ArrayList<>();
+        for (var valid : List.of(new Case(CONFIRMED, confirm), new Case(CANCELLED, cancel))) {
+            for (String field : List.of("eventId", "reservationId", "tripId")) {
+                cases.add(new Case(valid.routingKey(), valid.json().replace("\"" + field + "\":", "\"x" + field + "\":")));
+            }
+        }
+        cases.add(new Case(CONFIRMED, confirm.replace("\"tripId\":", "\"trajetId\":")));
+        cases.add(new Case(CANCELLED, cancel.replace("\"nombrePlaces\":2,", "")));
+        for (String seats : List.of("null", "0", "-2", "1", "\"two\"")) {
+            cases.add(new Case(CANCELLED, cancel.replace("\"nombrePlaces\":2", "\"nombrePlaces\":" + seats)));
+        }
+        for (Case c : cases) {
+            assertThat(c.json()).as("the case really differs").isNotIn(confirm, cancel);
+            deliverDead(c.routingKey(), c.json(), null);
+            assertDeadLetter(takeDeadLetter(), c.routingKey(), c.json());
+        }
+        assertThat(env.holdStatut(r)).isEqualTo("ACTIF");
+        assertState(t, 1, "PUBLIE");
+        assertThat(ledgerRows()).isEqualTo(ledger);
+        ConcurrencyEnv.record("B3. invalid business fields in Booking payloads", cases.size() + " msgs",
+                "3 attempts then DLQ, original payload; no state change");
+    }
+
+    @Test
+    void cancellationSeatCount_mustBeAPositiveJsonInteger() {
+        Trajet t = env.trajet(3);
+        UUID r = hold(t, 2);
+        int ledger = ledgerRows();
+        String valid = cancelled(UUID.randomUUID(), r, t.getId(), 2);
+        List<String> bad = new ArrayList<>();
+        for (String value : List.of("2.9", "2.0", "\"2\"", "-2", "0", "null", "true", "false", "2147483648",
+                "4294967298")) {
+            bad.add(valid.replace("\"nombrePlaces\":2", "\"nombrePlaces\":" + value));
+        }
+        bad.add(valid.replace("\"nombrePlaces\":2,", ""));
+        for (String json : bad) {
+            assertThat(json).isNotEqualTo(valid);
+            deliverDead(CANCELLED, json, "nombrePlaces must be a positive JSON integer");
+            assertDeadLetter(takeDeadLetter(), CANCELLED, json);
+            assertThat(env.holdStatut(r)).as(json).isEqualTo("ACTIF");
+            assertState(t, 1, "PUBLIE");
+            assertThat(ledgerRows()).as(json).isEqualTo(ledger);
+        }
+
+        deliverOk(CANCELLED, valid); // the same eventId was never recorded
+        assertThat(env.holdStatut(r)).isEqualTo("LIBERE");
+        assertState(t, 3, "PUBLIE");
+        Trajet one = env.trajet(3);
+        UUID r1 = hold(one, 1);
+        deliverOk(CANCELLED, cancelled(UUID.randomUUID(), r1, one.getId(), 1));
+        assertState(one, 3, "PUBLIE");
+        ConcurrencyEnv.record("B4. non-integer / non-positive / missing nombrePlaces", bad.size() + " msgs",
+                "3 attempts then DLQ, no change to hold, seats or ledger; 1 and 2 applied");
+    }
+
     // ------------------------------------------------------------------ type headers (interoperability)
 
     private static final String FOREIGN = "tn.esprit.campride.booking.event."; // no such classes on this classpath
