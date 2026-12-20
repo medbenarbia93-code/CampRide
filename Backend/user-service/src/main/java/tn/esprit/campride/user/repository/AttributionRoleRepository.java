@@ -6,10 +6,15 @@ import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import tn.esprit.campride.user.entity.AttributionRole;
 import tn.esprit.campride.user.entity.AttributionRoleId;
+import tn.esprit.campride.user.enums.CodeRole;
+import tn.esprit.campride.user.enums.StatutUtilisateur;
 
 public interface AttributionRoleRepository extends JpaRepository<AttributionRole, AttributionRoleId> {
 
     /** The assignments of one user (internal id), with each role loaded. */
     @EntityGraph(attributePaths = "role")
     List<AttributionRole> findByIdUtilisateurId(UUID utilisateurId);
+
+    boolean existsByUtilisateurKeycloakSubjectAndUtilisateurStatutAndRoleCode(
+            UUID keycloakSubject, StatutUtilisateur statut, CodeRole code);
 }

@@ -26,7 +26,9 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          # the exact iss of the accepted tokens, i.e. Keycloak's public address
+          issuer-uri: ${USER_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
+          audiences: ${USER_JWT_AUDIENCE:user-service}   # required in every token's aud claim
 server:
   port: 8081
 eureka:
@@ -34,6 +36,9 @@ eureka:
     service-url:
       defaultZone: http://localhost:8761/eureka
 user:
+  security:
+    frontend-client-id: ${USER_FRONTEND_CLIENT_ID:campride-web}   # azp of tokens that act for a person
+    driver-verification-client-id: ${USER_DRIVER_VERIFICATION_CLIENT_ID:carpooling-user-reader}
   migration:
     # One-time opt-in: verify, then baseline at version 1, a database created by the shared infra/mysql/init.sql.
     # Disabled by default; back up the database first and turn it off again after the first successful start.

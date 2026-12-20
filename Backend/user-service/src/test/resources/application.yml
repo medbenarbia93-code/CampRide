@@ -16,6 +16,12 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: create-drop
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8180/realms/campride   # never contacted unless a token is decoded
+          audiences: user-service
 eureka:
   client:
     enabled: false

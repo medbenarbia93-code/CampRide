@@ -38,6 +38,40 @@ Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = l
 
 L'adoption est refusée, sans rien écrire, si le schéma diffère de celui d'`init.sql` (tables, colonnes, types, valeurs par défaut, collation, index, clés étrangères, moteur, contraintes, triggers) ou si les données sont illisibles par le service : sujet Keycloak ou identifiant qui n'est pas un UUID canonique en minuscules, valeur d'énumération invalide, identifiant de rôle réservé par V2 déjà pris, attribution de rôle qui référence un utilisateur ou un rôle inexistant. Rien n'est jamais supprimé ni réparé automatiquement.
 
+## Sécurité (jetons Keycloak)
+
+*Resource server* JWT sans session. Chaque jeton est vérifié : signature, émetteur, dates (tolérance d'horloge de 60 s, `exp` obligatoire) et audience. **Tout ce qui n'est pas listé est refusé.**
+
+| Propriété | Variable d'environnement | Défaut |
+|---|---|---|
+| `spring.security.oauth2.resourceserver.jwt.issuer-uri` | `USER_KEYCLOAK_ISSUER_URI` | `http://localhost:8180/realms/campride` |
+| `spring.security.oauth2.resourceserver.jwt.audiences` | `USER_JWT_AUDIENCE` | `user-service` |
+| `user.security.frontend-client-id` | `USER_FRONTEND_CLIENT_ID` | `campride-web` |
+| `user.security.driver-verification-client-id` | `USER_DRIVER_VERIFICATION_CLIENT_ID` | `carpooling-user-reader` |
+
+Une valeur vide ou malformée, ou deux clients identiques, empêchent le démarrage.
+
+Le type d'appelant vient du claim `azp` :
+- **personne** (`campride-web`, `sub` UUID obligatoire) : scopes et rôles de realm CampRide ;
+- **machine** (`carpooling-user-reader`) : scopes uniquement, **jamais de rôle** ni de droit de propriétaire ;
+- **autre client** : aucun accès.
+
+`{subject}` est le sujet Keycloak. « Admin » = rôle `ADMINISTRATEUR` dans le jeton **et** dans `user_db`, profil `ACTIF`.
+
+| Requête | Autorisé |
+|---|---|
+| `POST /api/utilisateurs` | toute personne (profil pas encore nécessaire) |
+| `GET /api/utilisateurs/{subject}` | propriétaire, admin, machine avec le scope `users.driver-verification.read` |
+| `PATCH /api/utilisateurs/{subject}` | propriétaire avec un profil `ACTIF` |
+| `GET /api/utilisateurs/{subject}/roles` | propriétaire, admin |
+| `POST` / `DELETE` `.../roles[/{code}]` | admin |
+| `PATCH /api/utilisateurs/{subject}/statut` | admin, sauf sur lui-même |
+| `GET` santé (`/actuator/health`) et documentation OpenAPI | anonyme |
+
+Erreurs : corps JSON et en-tête `WWW-Authenticate` standard (RFC 6750 : `invalid_token`, `insufficient_scope`). Si les clés de Keycloak ne peuvent pas être lues, la réponse est 500, jamais `invalid_token`.
+
+**À garantir dans le realm** : `campride-web` est un client public sans compte de service ; les deux clients ajoutent `user-service` à `aud`.
+
 ## Tests
 
 ```bash
@@ -45,4 +79,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : couche de persistance en place (entités, repositories, migrations). Pas encore d'API ni de règles de sécurité.
+> État : persistance et fondation de sécurité en place. Les contrôleurs de l'API ne sont pas encore écrits.
