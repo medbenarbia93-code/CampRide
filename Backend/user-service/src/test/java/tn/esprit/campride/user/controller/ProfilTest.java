@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -222,6 +224,31 @@ class ProfilTest {
         }
     }
 
+    static Stream<Map<String, Object>> revendicationsInattendues() {
+        List<String> admin = List.of("ADMINISTRATEUR");
+        return Stream.of(
+                Map.of("realm_access", "ADMINISTRATEUR"),
+                Map.of("realm_access", Map.of("roles", "ADMINISTRATEUR")),
+                Map.of("resource_access", Map.of("user-service", Map.of("roles", admin))),
+                Map.of("roles", admin, "groups", admin, "statut", "ACTIF",
+                        "authorities", List.of("ROLE_ADMINISTRATEUR", "CALLER_HUMAN")),
+                Map.of("scope", EmetteurDeTest.SCOPE + " ROLE_ADMINISTRATEUR CALLER_HUMAN"),
+                Map.of("email", "owner@campride.test", "email_verified", true, "given_name", "Amal"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("revendicationsInattendues")
+    void unexpectedMachineClaimsNeitherWidenTheResponseNorAllowAWrite(Map<String, Object> revendications)
+            throws Exception {
+        var constructeur = verificateur(OWNER);
+        revendications.forEach(constructeur::claim);
+        String token = signer(constructeur);
+
+        reponseMachine(OWNER, token);
+        modifier(OWNER, token, "{\"telephone\":\"99999999\"}").andExpect(status().isForbidden());
+        assertThat(profil(OWNER).getTelephone()).isEqualTo("20111222");
+    }
+
     @Test
     void aProfileWithoutRolesGivesAnEmptyListNotNull() throws Exception {
         creer(OTHER, "other@campride.test", null, StatutUtilisateur.ACTIF);
@@ -308,6 +335,16 @@ class ProfilTest {
         assertThat(profil(OWNER).getTelephone()).isNull();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"0020111222", "007", "+216 20 000 000", "00216 (20) 000-000"})
+    void keepsLeadingZerosAndInternationalPrefixes(String telephone) throws Exception {
+        modifier(OWNER, membre(OWNER), "{\"telephone\":\"" + telephone + "\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.telephone").value(telephone));
+
+        assertThat(profil(OWNER).getTelephone()).isEqualTo(telephone);
+    }
+
     @Test
     void acceptsATelephoneAtTheColumnLimit() throws Exception {
         String telephone = "1".repeat(50);
@@ -321,7 +358,9 @@ class ProfilTest {
     @ValueSource(strings = {
             "{\"telephone\":\"123456789012345678901234567890123456789012345678901\"}",
             "{\"telephone\":\"appelez-moi\"}", "{\"telephone\":\"+++\"}", "{\"telephone\":true}",
-            "{\"telephone\":{}}", "{\"telephone\":[\"1\"]}", "", "null", "[]", "not json"})
+            "{\"telephone\":{}}", "{\"telephone\":[\"1\"]}", "", "null", "[]", "not json",
+            "{\"telephone\":20111222}", "{\"telephone\":0}", "{\"telephone\":21.6}",
+            "{\"telephone\":false}", "{\"telephone\":[]}"})
     void refusesAnInvalidBodyAndKeepsTheTelephone(String corps) throws Exception {
         modifier(OWNER, membre(OWNER), corps)
                 .andExpect(status().isBadRequest())

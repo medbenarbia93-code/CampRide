@@ -135,7 +135,15 @@ class MatriceAutorisationTest extends SecurityTestBase {
         for (Ligne ligne : lignes) {
             List<Integer> obtenus = new ArrayList<>();
             for (String appelant : appelants) {
-                obtenus.add(envoyer(ligne.requete().get(), appelant).andReturn().getResponse().getStatus());
+                var reponse = envoyer(ligne.requete().get(), appelant).andReturn().getResponse();
+                obtenus.add(reponse.getStatus());
+                // every refusal here is about identity, ownership or role, never about a scope
+                if (reponse.getStatus() == 403) {
+                    assertThat(reponse.getHeader("WWW-Authenticate")).as(ligne.nom()).isNull();
+                }
+                if (reponse.getStatus() >= 400) {
+                    assertThat(reponse.getContentAsString()).doesNotContain("@campride.test");
+                }
             }
             assertThat(obtenus).as(ligne.nom())
                     .containsExactlyElementsOf(java.util.Arrays.stream(ligne.attendus()).boxed().toList());
@@ -143,17 +151,86 @@ class MatriceAutorisationTest extends SecurityTestBase {
     }
 
     @Test
-    void aRefusalIsAJsonBodyWithTheStandardChallenge() throws Exception {
+    void anOwnershipRefusalIsAJsonBodyWithoutAScopeChallenge() throws Exception {
         String cible = "/api/utilisateurs/" + PROPRIETAIRE;
-        String reponse = envoyer(get(cible), membre(AUTRE))
+        envoyer(get(cible), membre(AUTRE))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403))
                 .andExpect(jsonPath("$.error").value("Forbidden"))
                 .andExpect(jsonPath("$.message").value("Acces refuse"))
                 .andExpect(jsonPath("$.path").value(cible))
-                .andReturn().getResponse().getHeader("WWW-Authenticate");
+                .andExpect(header().doesNotExist("WWW-Authenticate"));
+    }
 
-        assertThat(reponse).containsPattern(INSUFFICIENT_SCOPE);
+    /** Every profile's subject, telephone and status, and the number of role assignments. */
+    private List<String> etatDeLaBase() {
+        List<String> etat = new ArrayList<>(utilisateurs.findAll().stream()
+                .map(u -> u.getKeycloakSubject() + " " + u.getTelephone() + " " + u.getStatut())
+                .sorted().toList());
+        etat.add("attributions " + attributions.count());
+        return etat;
+    }
+
+    /** The callers the matrix above has no column for, on the three implemented endpoints. */
+    @Test
+    void suspendedOwnerWrongClientAndMissingScope() throws Exception {
+        String suspendu = "00000000-0000-4000-8000-000000000010";
+        creer(suspendu, StatutUtilisateur.SUSPENDU, CodeRole.MEMBRE);
+        String cible = "/api/utilisateurs/" + PROPRIETAIRE;
+
+        String proprietaireSuspendu = membre(suspendu);
+        envoyer(get("/api/utilisateurs/" + suspendu), proprietaireSuspendu).andExpect(status().isOk());
+        envoyer(modification("/api/utilisateurs/" + suspendu), proprietaireSuspendu)
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist("WWW-Authenticate"));
+        envoyer(post("/api/utilisateurs"), proprietaireSuspendu).andExpect(status().isConflict());
+
+        // another client is refused for what it is, with or without the scope
+        for (String scope : new String[] {SCOPE, null}) {
+            String token = signer(revendications("other-service", PROPRIETAIRE).claim("scope", scope));
+            for (var requete : List.of(get(cible), modification(cible), post("/api/utilisateurs"))) {
+                envoyer(requete, token)
+                        .andExpect(status().isForbidden())
+                        .andExpect(header().doesNotExist("WWW-Authenticate"));
+            }
+        }
+
+        // the right client without its scope: only the request the scope would open says so
+        String sansScope = signer(verificateur(PROPRIETAIRE).claim("scope", "profile"));
+        String defi = envoyer(get(cible), sansScope).andExpect(status().isForbidden())
+                .andReturn().getResponse().getHeader("WWW-Authenticate");
+        assertThat(defi).containsPattern(INSUFFICIENT_SCOPE);
+        for (var requete : List.of(modification(cible), post("/api/utilisateurs"), get(cible + "/roles"))) {
+            envoyer(requete, sansScope)
+                    .andExpect(status().isForbidden())
+                    .andExpect(header().doesNotExist("WWW-Authenticate"));
+        }
+    }
+
+    @Test
+    void noRefusedCallerChangesTheDatabaseOrLearnsTheProfile() throws Exception {
+        utilisateurs.findByKeycloakSubject(UUID.fromString(PROPRIETAIRE)).orElseThrow().setTelephone("20111222");
+        utilisateurs.flush();
+        String cible = "/api/utilisateurs/" + PROPRIETAIRE;
+        String corps = "{\"telephone\":\"99999999\"}";
+        List<String> avant = etatDeLaBase();
+
+        List<String> refuses = new ArrayList<>(List.of(membre(AUTRE), administrateur(ADMIN),
+                administrateur(ADMIN_JETON_SEUL), membre(ADMIN_BASE_SEULE), administrateur(ADMIN_SUSPENDU),
+                machineAvecTousLesRoles(PROPRIETAIRE), signer(verificateur(PROPRIETAIRE).claim("scope", null)),
+                signer(revendications("other-web", PROPRIETAIRE)), "not-a-jwt"));
+        refuses.add(null);
+        for (String appelant : refuses) {
+            var reponse = envoyer(patch(cible).contentType(MediaType.APPLICATION_JSON).content(corps), appelant)
+                    .andReturn().getResponse();
+            assertThat(reponse.getStatus()).isIn(401, 403);
+            assertThat(reponse.getContentAsString()).doesNotContain("20111222", "@campride.test", "\"statut\"");
+        }
+        // registering again, as the owner, changes nothing either
+        envoyer(post("/api/utilisateurs").contentType(MediaType.APPLICATION_JSON).content(corps),
+                membre(PROPRIETAIRE)).andExpect(status().isConflict());
+
+        assertThat(etatDeLaBase()).isEqualTo(avant);
     }
 
     @Test
@@ -264,7 +341,8 @@ class MatriceAutorisationTest extends SecurityTestBase {
         for (String client : new String[] {"other-service", "Carpooling-User-Reader", null}) {
             envoyer(get("/api/utilisateurs/" + PROPRIETAIRE),
                     signer(revendications(client, AUTRE).claim("scope", SCOPE)))
-                    .andExpect(status().isForbidden());
+                    .andExpect(status().isForbidden())
+                    .andExpect(header().doesNotExist("WWW-Authenticate"));
         }
     }
 

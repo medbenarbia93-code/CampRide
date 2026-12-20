@@ -26,16 +26,17 @@ class EmetteurInjoignableTest {
     private TestRestTemplate http;
 
     @Test
-    void anUnreachableIssuerIsAServerErrorWithoutDetails() {
+    void anUnreachableIssuerIsServiceUnavailableWithoutDetails() {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(signer(personne(UUID.randomUUID().toString())));
 
         var reponse = http.exchange("/api/utilisateurs/" + UUID.randomUUID(), HttpMethod.GET,
                 new HttpEntity<>(headers), String.class);
 
-        assertThat(reponse.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(reponse.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(reponse.getHeaders().get(HttpHeaders.WWW_AUTHENTICATE)).isNull();
-        assertThat(String.valueOf(reponse.getBody())).doesNotContain("Exception", "127.0.0.1", "trace\":");
+        assertThat(reponse.getBody()).contains("\"message\":\"Service momentanement indisponible\"")
+                .doesNotContain("Exception", "127.0.0.1", "trace\":");
     }
 
     @Test

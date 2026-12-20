@@ -106,8 +106,8 @@ class AuthentificationJwtTest extends SecurityTestBase {
                 .andReturn().getResponse();
 
         assertThat(reponse.getHeader("WWW-Authenticate")).containsPattern(INVALID_TOKEN);
-        assertThat(reponse.getContentAsString()).doesNotContain(token);
-        assertThat(reponse.getHeader("WWW-Authenticate")).doesNotContain(token);
+        assertThat(reponse.getContentAsString()).doesNotContain(token, EmetteurDeTest.ISSUER);
+        assertThat(reponse.getHeader("WWW-Authenticate")).doesNotContain(token, EmetteurDeTest.ISSUER);
     }
 
     @Test

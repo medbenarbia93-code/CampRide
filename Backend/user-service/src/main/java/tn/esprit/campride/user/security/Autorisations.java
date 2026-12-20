@@ -40,6 +40,12 @@ public class Autorisations {
                 && possede(authentication, SCOPE_VERIFICATION);
     }
 
+    /** The driver-verification client, correctly identified, but whose token lacks the scope. */
+    public boolean estVerificateurSansScope(Authentication authentication) {
+        return possede(authentication, JwtCampRideConverter.APPELANT_VERIFICATEUR)
+                && !possede(authentication, SCOPE_VERIFICATION);
+    }
+
     /** @param subject the requested Keycloak subject, as received */
     public boolean estProprietaire(Authentication authentication, String subject) {
         Optional<UUID> appelant = subjectHumain(authentication);

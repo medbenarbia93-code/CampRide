@@ -167,7 +167,10 @@ class InscriptionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"not json", "[]", "\"texte\"", "{\"telephone\":{}}", "{\"telephone\":\"appelez-moi\"}",
+    @ValueSource(strings = {"{\"telephone\":20111222}", "{\"telephone\":0}", "{\"telephone\":21.6}",
+            "{\"telephone\":false}", "{\"telephone\":[]}", "{\"telephone\":true}",
+            "{\"telephone\":[\"1\"]}",
+            "not json", "[]", "\"texte\"", "{\"telephone\":{}}", "{\"telephone\":\"appelez-moi\"}",
             "{\"telephone\":\"+++\"}", "{\"telephone\":\"123456789012345678901234567890123456789012345678901\"}"})
     void refusesAnInvalidBody(String corps) throws Exception {
         inscrire(signer(amal()), corps)
@@ -177,6 +180,14 @@ class InscriptionTest {
                 .andExpect(jsonPath("$.path").value(URL));
 
         rienNEstEnregistre();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0020111222", "007", "+216 20 000 000", "00216 (20) 000-000"})
+    void keepsLeadingZerosAndInternationalPrefixes(String telephone) throws Exception {
+        inscrire(signer(amal()), "{\"telephone\":\"" + telephone + "\"}")
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.telephone").value(telephone));
     }
 
     @Test

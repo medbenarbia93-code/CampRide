@@ -13,11 +13,13 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 import tn.esprit.campride.user.security.Autorisations;
+import tn.esprit.campride.user.security.FiltreClesIndisponibles;
 import tn.esprit.campride.user.security.JwtCampRideConverter;
 import tn.esprit.campride.user.security.ReponsesErreurSecurite;
 
@@ -64,9 +66,7 @@ public class SecurityConfig {
                         // registration: a person who may have no profile yet
                         .requestMatchers(HttpMethod.POST, PROFILS)
                         .access(siAppelant(acces::estHumain))
-                        .requestMatchers(HttpMethod.GET, PROFIL)
-                        .access(siCible((qui, subject) -> acces.estVerificateurDeConducteur(qui)
-                                || acces.estProprietaire(qui, subject) || acces.estAdministrateurActif(qui)))
+                        .requestMatchers(HttpMethod.GET, PROFIL).access(consultation(acces))
                         .requestMatchers(HttpMethod.PATCH, PROFIL)
                         .access(siCible(acces::estProprietaireActif))
                         .requestMatchers(HttpMethod.GET, ROLES)
@@ -82,8 +82,22 @@ public class SecurityConfig {
                                 new JwtCampRideConverter(frontendClientId, verificationClientId)))
                         .authenticationEntryPoint(erreurs)
                         .accessDeniedHandler(erreurs))
+                .addFilterBefore(new FiltreClesIndisponibles(erreurs), BearerTokenAuthenticationFilter.class)
                 .exceptionHandling(e -> e.authenticationEntryPoint(erreurs).accessDeniedHandler(erreurs));
         return http.build();
+    }
+
+    /** The one rule with a scope: a verification client without it is told so (403 insufficient_scope). */
+    private static AuthorizationManager<RequestAuthorizationContext> consultation(Autorisations acces) {
+        AuthorizationManager<RequestAuthorizationContext> regle = siCible((qui, subject) ->
+                acces.estVerificateurDeConducteur(qui) || acces.estProprietaire(qui, subject)
+                        || acces.estAdministrateurActif(qui));
+        return (authentication, context) -> {
+            if (acces.estVerificateurSansScope(authentication.get())) {
+                context.getRequest().setAttribute(ReponsesErreurSecurite.SCOPE_MANQUANT, true);
+            }
+            return regle.check(authentication, context);
+        };
     }
 
     private static AuthorizationManager<RequestAuthorizationContext> siAppelant(

@@ -1,6 +1,7 @@
 package tn.esprit.campride.user.dto;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
@@ -12,6 +13,7 @@ public abstract class TelephoneDTO {
 
     @Size(max = 50, message = "50 caracteres au maximum")
     @Pattern(regexp = "\\+?[0-9 ().-]*[0-9][0-9 ().-]*", message = "numero de telephone invalide")
+    @JsonDeserialize(using = ChaineStricteDeserializer.class)
     private String telephone;
 
     public String getTelephone() {

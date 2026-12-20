@@ -68,7 +68,19 @@ Le type d'appelant vient du claim `azp` :
 | `PATCH /api/utilisateurs/{subject}/statut` | admin, sauf sur lui-même |
 | `GET` santé (`/actuator/health`) et documentation OpenAPI | anonyme |
 
-Erreurs : corps JSON et en-tête `WWW-Authenticate` standard (RFC 6750 : `invalid_token`, `insufficient_scope`). Si les clés de Keycloak ne peuvent pas être lues, la réponse est 500, jamais `invalid_token`.
+### Erreurs d'authentification
+
+Corps JSON générique, défis `WWW-Authenticate` de la RFC 6750.
+
+| Situation | Réponse | `WWW-Authenticate` |
+|---|---|---|
+| aucun jeton | 401 | `Bearer` |
+| jeton invalide ou expiré (signature comprise) | 401 | `Bearer error="invalid_token"…` |
+| client de vérification sans le scope requis, sur la consultation | 403 | `Bearer error="insufficient_scope"…` |
+| propriétaire, suspension, rôle ou type de client | 403 | aucun |
+| clés de signature de Keycloak impossibles à récupérer | 503 | aucun |
+
+Les clés déjà en cache restent utilisées pendant une panne de Keycloak, le temps de leur durée de vie. Ce qui ne peut pas être vérifié (premier appel, cache expiré, clé inconnue) est refusé en 503, jamais accepté ni déclaré invalide.
 
 **À garantir dans le realm** : `campride-web` est un client public sans compte de service ; les deux clients ajoutent `user-service` à `aud`.
 
@@ -80,7 +92,7 @@ Corps facultatif, avec le seul champ accepté :
 ```json
 { "telephone": "+216 20 000 000" }
 ```
-50 caractères au maximum : chiffres, espaces, `. - ( )` et un `+` initial ; vide = absent. Tout autre champ (`id`, `email`, `roles`, `statut`…) est refusé en 400.
+Une **chaîne** ou `null` (un nombre, un booléen, un tableau ou un objet est refusé en 400) : 50 caractères au maximum, chiffres, espaces, `. - ( )` et un `+` initial ; les zéros de tête sont conservés ; vide = absent. Tout autre champ (`id`, `email`, `roles`, `statut`…) est refusé en 400.
 
 Réponse 201, avec `Location: /api/utilisateurs/{keycloakSubject}` :
 ```json
@@ -97,7 +109,7 @@ L'identifiant interne `utilisateur.id` n'est jamais exposé.
 | 403 | appelant machine ou autre client ; `email_verified` différent de `true` |
 | 409 | un profil existe déjà pour ce sujet **ou** cet email (comparaison sans casse ni accents) |
 | 415 | corps non JSON |
-| 503 | conflit de verrou en base : réessayer |
+| 503 | conflit de verrou en base (réessayer) ou clés de Keycloak indisponibles |
 
 Profil et rôle sont écrits dans une seule transaction. Les contraintes d'unicité de la base tranchent les inscriptions simultanées.
 
@@ -144,7 +156,7 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/js
 | `{"telephone":null}` ou `{"telephone":""}` | supprime |
 | `{}` | ne change rien |
 
-Réponse 200 : le profil complet, comme en consultation. 400 : corps absent, invalide ou champ non accepté. 401 / 415 / 503 : comme à l'inscription. 403 : pas le propriétaire, profil suspendu ou inexistant ; l'éligibilité est revérifiée sur la ligne verrouillée dans la transaction d'écriture. Deux modifications simultanées réussissent toutes deux : la dernière l'emporte.
+Réponse 200 : le profil complet, comme en consultation. 400 : corps absent, invalide ou champ non accepté. 401 / 415 / 503 : comme à l'inscription (un nombre comme `20111222` est refusé, envoyer `"20111222"`). 403 : pas le propriétaire, profil suspendu ou inexistant ; l'éligibilité est revérifiée sur la ligne verrouillée dans la transaction d'écriture. Deux modifications simultanées réussissent toutes deux : la dernière l'emporte.
 
 ## Tests
 
