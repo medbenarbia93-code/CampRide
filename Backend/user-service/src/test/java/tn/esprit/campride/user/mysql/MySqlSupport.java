@@ -54,7 +54,7 @@ public final class MySqlSupport {
     private MySqlSupport() {
     }
 
-    static String url(String database) {
+    public static String url(String database) {
         return "jdbc:mysql://" + MYSQL.getHost() + ":" + MYSQL.getMappedPort(3306) + "/" + database
                 + "?serverTimezone=UTC";
     }

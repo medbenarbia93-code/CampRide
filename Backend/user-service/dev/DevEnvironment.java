@@ -22,7 +22,9 @@ import java.util.stream.Collectors;
  *
  * <pre>
  *   cd Backend/user-service
- *   java dev/DevEnvironment.java init [--out DIR]    realm, seed and credentials, by default in dev/.generated
+ *   java dev/DevEnvironment.java init [--out DIR] [--with-role-sync]
+ *                                                    realm, seed and credentials, by default in dev/.generated;
+ *                                                    --with-role-sync adds the read-only client of tools/role-sync
  *   java dev/DevEnvironment.java identities          the fixture, as the table of the README
  * </pre>
  *
@@ -77,6 +79,7 @@ public final class DevEnvironment {
     private static final String USER_PASSWORD = "DEV_USER_PASSWORD";
     private static final String READER_SECRET = "DEV_READER_SECRET";
     private static final String ADMIN_PASSWORD = "DEV_KEYCLOAK_ADMIN_PASSWORD";
+    private static final String ROLESYNC_SECRET = "DEV_ROLESYNC_SECRET";
     private static final Pattern ACCEPTABLE = Pattern.compile("[A-Za-z0-9._~-]{12,128}");
     private static final Path DEFAULT_OUT = Path.of("dev", ".generated");
 
@@ -94,20 +97,23 @@ public final class DevEnvironment {
             System.out.print(identitiesTable());
         } else if (args.length >= 1 && args[0].equals("init")) {
             Path out = DEFAULT_OUT;
+            boolean roleSync = false;
             for (int i = 1; i < args.length; i++) {
                 if (args[i].equals("--out") && i + 1 < args.length) {
                     out = Path.of(args[++i]);
+                } else if (args[i].equals("--with-role-sync")) {
+                    roleSync = true;
                 } else {
                     throw new IllegalArgumentException("unknown argument: " + args[i]);
                 }
             }
-            init(out);
+            init(out, roleSync);
         } else {
             throw new IllegalArgumentException("usage: java dev/DevEnvironment.java init [--out DIR] | identities");
         }
     }
 
-    private static void init(Path out) throws IOException {
+    private static void init(Path out, boolean roleSync) throws IOException {
         Path template = Path.of("dev", "keycloak", "campride-dev-realm.template.json");
         if (!Files.isRegularFile(template)) {
             throw new IllegalArgumentException("run it from Backend/user-service (" + template + " not found)");
@@ -123,20 +129,35 @@ public final class DevEnvironment {
         String userPassword = credential(USER_PASSWORD, USER_PASSWORD, kept, generated);
         String readerSecret = credential(READER_SECRET, READER_SECRET, kept, generated);
         String adminPassword = credential(ADMIN_PASSWORD, "KEYCLOAK_ADMIN_PASSWORD", kept, generated);
+        String roleSyncSecret = roleSync ? credential(ROLESYNC_SECRET, ROLESYNC_SECRET, kept, generated) : null;
 
         writePrivate(out.resolve("campride-dev-realm.json"), realm(Files.readString(template, StandardCharsets.UTF_8),
-                userPassword, readerSecret));
+                userPassword, readerSecret, roleSyncSecret));
         Files.writeString(out.resolve("dev-seed.sql"), seed(), StandardCharsets.UTF_8);
 
-        StringBuilder users = new StringBuilder("# Development accounts: every one has this password.\n");
-        if (generated.containsKey(USER_PASSWORD)) {
-            users.append(USER_PASSWORD).append('=').append(userPassword).append('\n');
+        // what the file holds: every generated credential, kept or new (one supplied by the environment is not in it)
+        Map<String, String> inFile = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : Map.of(USER_PASSWORD, userPassword, READER_SECRET, readerSecret).entrySet()) {
+            if (generated.containsKey(entry.getKey()) || kept.containsKey(entry.getKey())) {
+                inFile.put(entry.getKey(), entry.getValue());
+            }
         }
-        if (generated.containsKey(READER_SECRET)) {
-            users.append("# Secret of the client carpooling-user-reader (Carpooling's client credentials).\n")
-                    .append(READER_SECRET).append('=').append(readerSecret).append('\n');
+        if (roleSync && (generated.containsKey(ROLESYNC_SECRET) || kept.containsKey(ROLESYNC_SECRET))) {
+            inFile.put(ROLESYNC_SECRET, roleSyncSecret);
+        } else if (kept.containsKey(ROLESYNC_SECRET)) {
+            inFile.put(ROLESYNC_SECRET, kept.get(ROLESYNC_SECRET)); // never dropped by a run without the option
         }
-        if (users.indexOf("=") >= 0) {
+        if (!inFile.isEmpty()) {
+            StringBuilder users = new StringBuilder("# Development accounts: every one has this password.\n");
+            for (String name : List.of(USER_PASSWORD, READER_SECRET, ROLESYNC_SECRET)) {
+                if (inFile.containsKey(name)) {
+                    users.append(name.equals(READER_SECRET)
+                            ? "# Secret of the client carpooling-user-reader (Carpooling's client credentials).\n"
+                            : name.equals(ROLESYNC_SECRET)
+                            ? "# Secret of the read-only client campride-role-sync (tools/role-sync).\n" : "")
+                            .append(name).append('=').append(inFile.get(name)).append('\n');
+                }
+            }
             writePrivate(out.resolve("credentials.env"), users.toString());
         }
         if (generated.containsKey(ADMIN_PASSWORD)) {
@@ -147,7 +168,8 @@ public final class DevEnvironment {
         System.out.println("Generated in " + out + ":");
         System.out.println("  campride-dev-realm.json  Keycloak realm (holds the credentials: private, never commit)");
         System.out.println("  dev-seed.sql             user_db seed (no credential)");
-        for (String name : List.of(USER_PASSWORD, READER_SECRET, ADMIN_PASSWORD)) {
+        for (String name : roleSync ? List.of(USER_PASSWORD, READER_SECRET, ADMIN_PASSWORD, ROLESYNC_SECRET)
+                : List.of(USER_PASSWORD, READER_SECRET, ADMIN_PASSWORD)) {
             System.out.println("  " + name + ": " + (generated.containsKey(name)
                     ? "generated, in " + (name.equals(ADMIN_PASSWORD) ? "keycloak-admin.env" : "credentials.env")
                     : kept.containsKey(name.equals(ADMIN_PASSWORD) ? "KEYCLOAK_ADMIN_PASSWORD" : name)
@@ -207,11 +229,45 @@ public final class DevEnvironment {
 
     // ------------------------------------------------------------------------------------------------- the realm
 
-    static String realm(String template, String userPassword, String readerSecret) {
-        String users = PEOPLE.stream().map(person -> user(person, userPassword))
-                .collect(Collectors.joining(",\n", "[\n", "\n  ]"));
-        String realm = template.replace("__USERS__", users).replace("__READER_SECRET__", readerSecret);
-        if (realm.contains("__")) {
+    static String realm(String template, String userPassword, String readerSecret, String roleSyncSecret) {
+        List<String> accounts = new ArrayList<>(PEOPLE.stream().map(person -> user(person, userPassword)).toList());
+        String extraClients = "";
+        String extraRealm = "";
+        if (roleSyncSecret != null) {
+            // read only by construction: view-users and view-realm, no scope beyond them, no audience of any CampRide
+            // service, no business role. (view-clients would show every client secret, manage-* could change accounts.)
+            extraClients = ",\n    {\n"
+                    + "      \"clientId\": \"campride-role-sync\",\n"
+                    + "      \"name\": \"CampRide role synchronization (read only)\",\n"
+                    + "      \"enabled\": true,\n"
+                    + "      \"protocol\": \"openid-connect\",\n"
+                    + "      \"publicClient\": false,\n"
+                    + "      \"secret\": " + json(roleSyncSecret) + ",\n"
+                    + "      \"serviceAccountsEnabled\": true,\n"
+                    + "      \"standardFlowEnabled\": false,\n"
+                    + "      \"implicitFlowEnabled\": false,\n"
+                    + "      \"directAccessGrantsEnabled\": false,\n"
+                    + "      \"fullScopeAllowed\": false,\n"
+                    + "      \"attributes\": {\"access.token.lifespan\": \"60\"},\n"
+                    + "      \"defaultClientScopes\": [\"basic\", \"roles\"],\n"
+                    + "      \"optionalClientScopes\": []\n"
+                    + "    }";
+            accounts.add("    {\n"
+                    + "      \"username\": \"service-account-campride-role-sync\",\n"
+                    + "      \"enabled\": true,\n"
+                    + "      \"serviceAccountClientId\": \"campride-role-sync\",\n"
+                    + "      \"clientRoles\": {\"realm-management\": [\"view-users\", \"view-realm\"]}\n"
+                    + "    }");
+            extraRealm = ",\n  \"clientScopeMappings\": {\"realm-management\": [{\"client\": \"campride-role-sync\", "
+                    + "\"roles\": [\"view-users\", \"view-realm\"]}]}";
+        }
+        String users = accounts.stream().collect(Collectors.joining(",\n", "[\n", "\n  ]"));
+        // looked for in the template itself: a generated secret (base64url) may legitimately contain "__"
+        String skeleton = template.replace("__USERS__", "").replace("__READER_SECRET__", "")
+                .replace("__EXTRA_CLIENTS__", "").replace("__EXTRA_REALM__", "");
+        String realm = template.replace("__USERS__", users).replace("__READER_SECRET__", readerSecret)
+                .replace("__EXTRA_CLIENTS__", extraClients).replace("__EXTRA_REALM__", extraRealm);
+        if (skeleton.contains("__")) {
             throw new IllegalStateException("the realm template has an unresolved placeholder");
         }
         return realm;

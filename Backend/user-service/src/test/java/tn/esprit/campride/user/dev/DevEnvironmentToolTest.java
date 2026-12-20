@@ -425,4 +425,80 @@ class DevEnvironmentToolTest {
         assertThat(table.exit()).isZero();
         assertThat(table.out().lines().toList()).isNotEmpty().allSatisfy(line -> assertThat(readme).contains(line));
     }
+    // --- --with-role-sync: the read-only client of tools/role-sync, only on request ---
+
+    @Test
+    void withoutTheOptionThereIsNoSynchronizationClientNorCredential() throws IOException {
+        assertThat(realm.path("clients")).hasSize(4);
+        assertThat(Files.readString(generated.resolve("campride-dev-realm.json"))).doesNotContain("campride-role-sync");
+        assertThat(Files.readString(generated.resolve("credentials.env"))).doesNotContain("DEV_ROLESYNC_SECRET");
+        assertThat(first.out() + first.err()).doesNotContain("ROLESYNC");
+    }
+
+    @Test
+    void theSynchronizationClientIsReadOnlyIsolatedAndItsSecretIsGeneratedAndPrivate(@TempDir Path out) throws IOException {
+        Result result = run(Map.of(), "init", "--out", out.toString(), "--with-role-sync");
+
+        assertThat(result.exit()).as(result.err()).isZero();
+        JsonNode other = JSON.readTree(out.resolve("campride-dev-realm.json").toFile());
+        assertThat(texts(other.path("clients").findValues("clientId"))).containsExactlyInAnyOrder("campride-web",
+                "user-service", "carpooling-service", READER_CLIENT, "campride-role-sync");
+        JsonNode client = named(other.path("clients"), "clientId", "campride-role-sync");
+        assertThat(client.path("publicClient").asBoolean()).isFalse();
+        assertThat(client.path("serviceAccountsEnabled").asBoolean()).isTrue();
+        assertThat(client.path("standardFlowEnabled").asBoolean()).isFalse();
+        assertThat(client.path("implicitFlowEnabled").asBoolean()).isFalse();
+        assertThat(client.path("directAccessGrantsEnabled").asBoolean()).isFalse();
+        assertThat(client.path("fullScopeAllowed").asBoolean()).isFalse();
+        assertThat(client.path("attributes").path("access.token.lifespan").asText()).isEqualTo("60");
+        assertThat(texts(client.path("defaultClientScopes"))).containsExactly("basic", "roles"); // no audience of a service
+        assertThat(client.path("optionalClientScopes")).isEmpty();
+        // exactly view-users and view-realm, as scope mapping and on the service account; never manage-* or view-clients
+        JsonNode mappings = other.path("clientScopeMappings").path("realm-management");
+        assertThat(mappings).hasSize(1);
+        assertThat(texts(mappings.get(0).path("roles"))).containsExactly("view-users", "view-realm");
+        JsonNode serviceAccount = named(other.path("users"), "username", "service-account-campride-role-sync");
+        assertThat(texts(serviceAccount.path("clientRoles").path("realm-management"))).containsExactly("view-users", "view-realm");
+        assertThat(serviceAccount.has("realmRoles")).isFalse();
+        assertThat(Files.readString(out.resolve("campride-dev-realm.json"))).doesNotContain("view-clients")
+                .doesNotContain("manage-");
+        // its secret: generated, long, only in the private realm file and credentials.env, never printed
+        String secret = value(out.resolve("credentials.env").toString(), "DEV_ROLESYNC_SECRET");
+        assertThat(secret).hasSizeGreaterThanOrEqualTo(32);
+        assertThat(client.path("secret").asText()).isEqualTo(secret);
+        assertThat(result.out() + result.err()).doesNotContain(secret);
+        assertThat(Files.getPosixFilePermissions(out.resolve("credentials.env")))
+                .isEqualTo(PosixFilePermissions.fromString("rw-------"));
+        assertThat(Files.readString(out.resolve("dev-seed.sql"))).doesNotContain(secret);
+        // a second run keeps it, and a run without the option does not drop it
+        run(Map.of(), "init", "--out", out.toString(), "--with-role-sync");
+        assertThat(value(out.resolve("credentials.env").toString(), "DEV_ROLESYNC_SECRET")).isEqualTo(secret);
+        run(Map.of(), "init", "--out", out.toString());
+        assertThat(value(out.resolve("credentials.env").toString(), "DEV_ROLESYNC_SECRET")).isEqualTo(secret);
+    }
+
+    @Test
+    void theSynchronizationSecretFromTheEnvironmentWinsAndIsWrittenNowhereElse(@TempDir Path out) throws IOException {
+        String supplied = "supplied-role-sync-secret-123456789";
+
+        Result result = run(Map.of("DEV_ROLESYNC_SECRET", supplied), "init", "--out", out.toString(), "--with-role-sync");
+
+        assertThat(result.exit()).as(result.err()).isZero();
+        assertThat(JSON.readTree(out.resolve("campride-dev-realm.json").toFile()).path("clients").toString())
+                .contains(supplied);
+        assertThat(Files.readString(out.resolve("credentials.env"))).doesNotContain(supplied);
+        assertThat(result.out() + result.err()).doesNotContain(supplied);
+    }
+
+    @Test
+    void aGeneratedSecretThatContainsTwoUnderscoresIsNotMistakenForAPlaceholder(@TempDir Path out) {
+        // base64url secrets contain "_": about one in a hundred of them has two in a row
+        Result result = run(Map.of("DEV_USER_PASSWORD", "abc__def__ghi-0123456789-0123456789",
+                "DEV_READER_SECRET", "__0123456789012345678901234567890123__",
+                "DEV_ROLESYNC_SECRET", "x__RESERVED__y-0123456789-0123456789"), "init", "--out", out.toString(),
+                "--with-role-sync");
+
+        assertThat(result.exit()).as(result.err()).isZero();
+        assertThat(Files.exists(out.resolve("campride-dev-realm.json"))).isTrue();
+    }
 }

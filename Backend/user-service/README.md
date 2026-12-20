@@ -130,8 +130,8 @@ Les autres attributions ne sont jamais touchées. Un utilisateur suspendu peut r
 Tout ce qui change qui est administrateur passe par `VerrouAdministration` : la ligne `initialisation_admin` est verrouillée en premier, puis le profil de l'appelant, puis celui de la cible, puis l'écriture, en `READ COMMITTED`. Sans cette ligne, aucun rôle ni statut ne peut être changé (500). Les modifications faites directement en SQL échappent à ces protections.
 
 ### Effets hors de `user_db`
-`user_db` fait foi ; **rien n'est envoyé à Keycloak** (pas d'API d'administration, pas de synchronisation automatique).
-- Un rôle attribué ou retiré n'apparaît dans les jetons qu'après synchronisation (manuelle pour l'instant) **puis** renouvellement du jeton.
+`user_db` fait foi ; **le service n'envoie rien à Keycloak** (pas d'API d'administration, pas de synchronisation automatique, aucun identifiant privilégié).
+- Un rôle attribué ou retiré n'apparaît dans les jetons qu'après synchronisation (manuelle pour l'instant) **puis** renouvellement du jeton. L'outil `tools/role-sync` sait déjà **comparer** les deux côtés sans rien modifier (voir « Synchronisation des rôles vers Keycloak ») ; aucune commande d'application n'existe encore.
 - Ici, le retrait d'`ADMINISTRATEUR` agit immédiatement (les droits sont vérifiés en base). Les services qui ne lisent que le jeton gardent l'ancien rôle jusqu'à son expiration après synchronisation.
 - Retrait de `CONDUCTEUR` : Carpooling n'est **pas** appelé. Sa vérification à distance refuse dès lors la publication et la modification de trajets (403), mais les trajets déjà publiés restent en ligne. L'annulation d'un trajet n'exige que le rôle du jeton : une fois le rôle retiré de Keycloak, le conducteur ne peut plus annuler ses trajets. Annulez-les **avant** la synchronisation.
 
@@ -389,6 +389,7 @@ Depuis `Backend/user-service` :
 ```bash
 java dev/DevEnvironment.java init
 ```
+Ajoutez `--with-role-sync` pour y inclure le client de lecture seule de la synchronisation (voir « Synchronisation des rôles vers Keycloak ») : sans l'option, le realm garde exactement ses quatre clients.
 
 **2. Keycloak.** Le Keycloak du `docker-compose.yml` occupe déjà le port 8180 et n'a pas ce realm : l'arrêter (sans rien modifier), puis démarrer le Keycloak de développement, jetable :
 ```bash
@@ -491,9 +492,80 @@ Le service n'accepte que les jetons dont `iss` est **exactement** `USER_KEYCLOAK
 ### Développement et production
 - Ces comptes, leurs courriels et le mot de passe commun sont fictifs ; en production le realm est géré par l'équipe, avec de vrais comptes, `sslRequired` strict, un nom d'hôte public et des secrets gérés hors du dépôt.
 - Keycloak de développement : `start-dev`, base interne au conteneur (perdue avec lui), HTTP, administrateur local. Pas de haute disponibilité ni de sauvegarde.
-- La synchronisation des rôles entre `user_db` et Keycloak n'existe pas encore : changer un rôle par l'API ne change pas le jeton (voir « Effets hors de `user_db` »).
+- La synchronisation des rôles entre `user_db` et Keycloak n'écrit pas encore : changer un rôle par l'API ne change pas le jeton ; `tools/role-sync` ne fait que comparer (voir « Synchronisation des rôles vers Keycloak »).
 - Les rôles et le statut des comptes de développement ne sont pas journalisés (état de départ) ; seule l'initialisation de l'administrateur l'est.
 - Le realm de test des tests automatisés (`src/test/resources/keycloak`) est distinct : il garde des cas négatifs qu'il ne faut pas copier ici.
+
+## Synchronisation des rôles vers Keycloak
+
+> **Lecture seule pour l'instant.** `tools/role-sync/` compare les rôles de `user_db` (qui fait foi) à ceux de Keycloak et écrit un **plan** ; il ne modifie ni Keycloak ni `user_db`. Il n'y a pas de commande d'application : elle fera l'objet d'une étape ultérieure, avec d'autres identifiants, revus séparément. Le service lui-même n'appelle toujours jamais l'API d'administration de Keycloak.
+
+C'est un outil d'exploitation autonome (JDK 17, un seul fichier `RoleSync.java`), hors du service : Maven ne le compile pas, le `Dockerfile` ne le copie pas, et il ajoute **aucune dépendance de production** (il réutilise Jackson et le pilote MySQL déjà présents dans le `pom.xml`).
+
+### Commandes
+
+| Commande | Effet |
+|---|---|
+| `check-access` | vérifie le client Keycloak (permissions exactes), le compte MySQL (privilèges exacts) et la cible (émetteur, realm, base) ; ne lit aucun compte réel |
+| `plan` | compare tous les profils (ou `--subject`), écrit le plan JSON (droits `0600`, jamais écrasé sans `--overwrite`) et affiche un résumé (`--redact` raccourcit les identifiants affichés) |
+| `print-db-account-sql` | affiche le SQL du compte MySQL de lecture seule (ne l'exécute pas) |
+
+```bash
+tools/role-sync/rolesync.sh plan \
+  --keycloak-url http://localhost:8180 --realm campride \
+  --expect-issuer http://localhost:8180/realms/campride --expect-database user_db_dev
+```
+`rolesync.sh` construit le chemin de classes (Jackson et pilote MySQL, via `mvn dependency:build-classpath`, mis en cache dans `tools/role-sync/.out/`) puis lance `java -cp … tools/role-sync/RoleSync.java`. `ROLESYNC_CLASSPATH` permet d'indiquer les jars soi-même. Options : `--max-removals` (5 par défaut), `--allow-missing-accounts`, `--out`, `--overwrite`, `--subject` (répétable, UUID canonique).
+
+**Codes de sortie** : `0` convergé, `1` erreur (dont « l'état a changé pendant la construction du plan »), `2` différences à appliquer, `3` plan avec points bloquants, `4` refus (mauvaise cible, permissions ou privilèges inadaptés, transport non sûr, secret sur la ligne de commande).
+
+### Permissions Keycloak : `view-users` + `view-realm`, rien de plus
+Vérifié sur un Keycloak 25 jetable, en retirant les rôles un à un du compte de service :
+
+| Appel de lecture | Rôle `realm-management` nécessaire |
+|---|---|
+| `GET /realms/{r}`, découverte, rôles, composites, détenteurs d'un rôle, rôle par défaut, `roles-by-id` d'un rôle de realm | `view-realm` |
+| comptes, `role-mappings` (directs, effectifs), groupes d'un compte, groupes et leurs `role-mappings` | `view-users` (inclut `query-users`, `query-groups`) |
+| composites d'un rôle de **client**, détenteurs d'un rôle de client | `view-clients` |
+
+- Avec `query-users` seul, seule la lecture du realm répond ; sans rien, tout répond 403.
+- **`view-clients` est interdit** : `GET /clients` renvoie alors le **secret en clair** de chaque client (celui de `carpooling-user-reader` y compris). Conséquence : les rôles de client composites ne peuvent pas être ouverts ; l'outil le détecte autrement (rôle effectif sans cause visible) et le **signale** au lieu de le deviner.
+- `manage-users` permet d'écrire des affectations de rôles et de créer des comptes : jamais pour cet outil. Les identifiants capables d'écrire (étape ultérieure) seront distincts, et leurs permissions revues avant d'être utilisées.
+- Les sondes de `check-access` couvrent aussi les rôles effectifs d'un groupe. L'outil refuse (code `4`) un client qui porte une autre permission `realm-management`, un rôle métier CampRide (`MEMBRE`, `CONDUCTEUR`, `ORGANISATEUR`, `ADMINISTRATEUR`), un jeton destiné à un autre service, ou un `azp` différent du client configuré. Les sondes de `check-access` utilisent l'UUID nul : 404 = autorisé, 403 = refusé.
+
+**Créer le client** : `java dev/DevEnvironment.java init --with-role-sync` le fait pour le realm de développement (`campride-role-sync`, secret généré dans `credentials.env` sous `DEV_ROLESYNC_SECRET`). En production, créez un client confidentiel « compte de service » seul (ni flux navigateur ni mot de passe), avec le client scope `roles`, `fullScopeAllowed=false`, les **scope mappings** `view-users` et `view-realm` de `realm-management` (sans eux le jeton ne porte pas ces rôles et tout est refusé), ces deux rôles sur son compte de service, et `access.token.lifespan` à 60 s. Sans mapper d'audience vers un service CampRide : le User Service refuse ce jeton.
+
+### Compte MySQL de lecture seule
+Pas de `--allow-privileged-db-user`, et pas de modification de `init.sql` ni de Docker Compose : un administrateur de la base crée un compte dédié.
+```bash
+tools/role-sync/rolesync.sh print-db-account-sql --database user_db_dev --account campride_rolesync_ro --host localhost
+```
+Le SQL affiché crée le compte avec `IDENTIFIED BY RANDOM PASSWORD` (MySQL génère le mot de passe, montré une seule fois ; aucun fichier ne le contient) et n'accorde que des `SELECT` **par colonne** : `utilisateur(id, keycloak_subject, statut)`, `attribution_role`, `role(id, code)`, `initialisation_admin`, `journal_administration(id, date_action)` et `flyway_schema_history(version, success)`. Ni courriel, ni nom, ni téléphone. L'outil lit `SHOW GRANTS` et **refuse** tout autre privilège (`ALL`, `SELECT` sur la table entière, `INSERT`…, `GRANT OPTION`, une autre base) : le compte `campride` du service est donc refusé. La session est en lecture seule (`REPEATABLE READ`).
+
+**Manipuler le mot de passe généré.** `print-db-account-sql` n'affiche **aucun** mot de passe et ne lit aucun identifiant de l'environnement : le mot de passe n'existe que dans le résultat de `CREATE USER … RANDOM PASSWORD`, affiché une seule fois par le client MySQL à la personne qui l'exécute.
+- Exécutez le SQL **à la main**, dans un terminal, pas dans un script, une CI, un `tee` ni une redirection : la sortie du client contient le mot de passe, et tout ce qui la capture (journal de CI, historique du terminal, ticket, messagerie) le conserve.
+- Copiez-le aussitôt dans un gestionnaire de mots de passe ou dans un fichier créé avec `umask 077` (`ROLESYNC_DB_PASSWORD_FILE`, droits `0600`), puis effacez l'écran. Ne le mettez ni dans la ligne de commande, ni dans un `ALTER USER … IDENTIFIED BY 'littéral'` (il finirait dans l'historique et le journal général de MySQL), ni dans un fichier du dépôt.
+- Ne lancez jamais l'outil ni `rolesync.sh` avec `bash -x`/`set -x`, ni avec un débogueur ou un traceur d'environnement : l'outil n'affiche aucun secret, mais le shell d'appel pourrait le faire.
+- Les messages d'erreur de l'outil ne contiennent ni mot de passe, ni secret client, ni jeton, ni nom de compte, ni texte d'erreur du pilote (seul le `SQLState` est affiché) : un test le vérifie pour chaque défaillance (mauvais mot de passe, base injoignable, URL mal formée, mot de passe dans l'URL…). Un rapport de plan n'en contient pas non plus.
+- Pour changer le mot de passe : `ALTER USER … IDENTIFIED BY RANDOM PASSWORD` (même précautions), ou `DROP USER` puis recréation.
+
+### Secrets
+Jamais sur la ligne de commande (une option nommée `secret`, `password`, `token`… est refusée sans être affichée). Par variables d'environnement : `ROLESYNC_KC_CLIENT_ID`, `ROLESYNC_KC_CLIENT_SECRET` ou `ROLESYNC_KC_CLIENT_SECRET_FILE`, `ROLESYNC_DB_URL` (`jdbc:mysql://…`, sans identifiants), `ROLESYNC_DB_USER`, `ROLESYNC_DB_PASSWORD` ou `_FILE`. Un fichier lisible par le groupe ou les autres est refusé. HTTP n'est accepté que sur la boucle locale (`localhost`, `127.x.x.x`, `::1`), HTTPS ailleurs ; pas de redirection suivie. Le plan ne contient ni courriel, ni nom, ni jeton, ni secret : des identifiants de comptes, des noms de rôles et des codes.
+
+### Règles de comparaison
+- **Ajouter** : un rôle de `user_db` que Keycloak n'affecte pas directement (même si un héritage le donne déjà : avertissement). `ADMINISTRATEUR` est traité à part, **avant** les retraits.
+- **Retirer** : une affectation directe absente de `user_db`. Jamais `MEMBRE` (bloqué `MEMBRE_NOT_IN_DATABASE`). Jamais d'`ADMINISTRATEUR` s'il n'existe aucun administrateur utilisable (compte Keycloak actif, rôle effectif, profil `ACTIF`), **calculé sur tous les profils** même avec `--subject`. Retrait de `CONDUCTEUR` : acquittement nommé requis et avertissement sur les trajets (voir « Effets hors de `user_db` »). Plus de `--max-removals` retraits : aucun n'est proposé.
+- **Héritage** : un rôle effectif absent de `user_db` mais venu d'un groupe (y compris groupes imbriqués), d'un rôle composite (imbriqué), du rôle par défaut ou d'un composite de client est un **conflit bloquant** (`INHERITED_ONLY_NOT_IN_DATABASE`) avec ses sources ; l'outil ne modifiera jamais groupes ni composites. Un retrait rendu sans effet par l'héritage est bloqué (`REMOVAL_INEFFECTIVE_INHERITED`).
+- **Un retrait n'est proposé que si l'on peut établir que le rôle n'est plus effectif ensuite** (`INHERITANCE_UNVERIFIABLE` sinon, bloquant). Les groupes sont lus par leurs rôles **effectifs** (Keycloak développe lui-même composites et composites de client) : ils ne sont jamais opaques. Sont opaques, sans `view-clients`, un rôle de client **composite** attribué au compte, ou placé sous un rôle composite de realm (imbriqué ou non) ; l'analyse absente ou incomplète bloque aussi. Le rôle par défaut contient presque toujours des composites de client (`account/manage-account`) : un rôle n'en est écarté que **par preuve** — un compte qui porte le rôle par défaut sans porter ce rôle montre que le rôle par défaut ne l'accorde pas (jusqu'à dix comptes supplémentaires sont consultés pour cela). Sans preuve (tous les comptes portent le rôle), les retraits de ce rôle sont bloqués. Un realm dont un rôle métier est composite d'un autre, ou dont le rôle par défaut en contient un, bloque tout le plan.
+- Profil sans compte Keycloak : bloquant (`--allow-missing-accounts` le ramène à un avertissement) ; si **plus de la moitié** des profils n'ont pas de compte, la cible est refusée (`TARGET_MISMATCH_SUSPECTED`, code `4`) : mauvais realm ou mauvaise base. Compte Keycloak détenteur d'un rôle sans profil : signalé seulement (jamais retiré par ce plan).
+- Un compte suspendu garde ses rôles des deux côtés ; un compte Keycloak désactivé est signalé.
+- **Changements pendant la construction.** Le plan lit `user_db`, lit **tout** Keycloak, relit **tout** Keycloak (détenteurs, rôles effectifs, causes d'héritage, indicateurs des comptes), puis relit `user_db` ; la moindre différence entre les deux lectures (profils, statuts, rôles, marqueur d'initialisation, journal d'administration, détenteurs, rôles effectifs) fait **refuser** le plan : code `1`, aucun fichier écrit. La seconde lecture de `user_db` est un instantané neuf : chaque lecture commence et finit par une transaction (`REPEATABLE READ` garde son instantané tant que la transaction dure, il ne doit donc jamais être réutilisé). Un plan déjà présent au chemin demandé est **refusé** (`--overwrite` absent) ou **supprimé avant tout** (`--overwrite`) : un refus ne laisse jamais un ancien plan prendre la place du nouveau. Le fichier est écrit à côté puis déplacé (complet ou absent). Reste une fenêtre après la dernière lecture : un plan est un constat daté, il expire après 15 minutes et porte l'empreinte de l'état comparé ; l'étape d'application devra recontrôler.
+- Le **journal d'administration** n'est repris qu'à titre informatif (nombre d'entrées, dernière date) : il ne prouve pas qu'une affectation précise était autorisée. Les représentations détaillées des événements d'administration de Keycloak restent désactivées.
+
+### Limites
+- Un rôle de client composite (attribué au compte, ou sous un composite de realm) n'est pas ouvert (il faudrait `view-clients`) : il **bloque les retraits** du compte concerné au lieu d'être deviné ; l'opérateur le vérifie à la main. Sur un realm dont le rôle par défaut cache un composite de client, un retrait n'est possible que s'il existe un compte qui prouve que le rôle n'est pas hérité par défaut.
+- Le coût est d'au moins quatre requêtes par profil examiné (deux lectures complètes de Keycloak, davantage pour expliquer un rôle hérité).
+- Le plan est un constat à un instant : ne l'appliquez pas sans le recontrôler (étape ultérieure).
 
 ## Tests
 
@@ -501,7 +573,7 @@ Le service n'accepte que les jetons dont `iss` est **exactement** `USER_KEYCLOAK
 mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 mvn -Pkeycloak-it test  # ajoute les tests avec un vrai Keycloak 25 jetable (Docker requis)
-mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble), dont `KeycloakDevEnvironmentIT`
+mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble), dont `KeycloakDevEnvironmentIT` et `KeycloakRoleSyncIT` (outil `tools/role-sync` contre Keycloak 25 et MySQL 8.4 jetables)
 ```
 Lancer `mvn clean` en changeant de profils.
 

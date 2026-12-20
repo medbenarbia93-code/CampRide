@@ -235,7 +235,24 @@ public final class KeycloakServer implements AutoCloseable {
         throw new IllegalStateException("No such signing key");
     }
 
+    /** The address clients use, e.g. http://localhost:49152. */
+    public String baseUrl() {
+        return "http://" + container.getHost() + ":" + container.getMappedPort(containerPort);
+    }
+
+    /**
+     * Provisions fixtures with the setup administrator of this disposable container. It is never what the tools under
+     * test run with. A conflict (already there) is not an error; other failures are.
+     */
+    public JsonNode setup(String method, String path, Object body) {
+        return adminCall(method, path, body, true);
+    }
+
     private JsonNode admin(String method, String path, Object body) {
+        return adminCall(method, path, body, false);
+    }
+
+    private JsonNode adminCall(String method, String path, Object body, boolean tolerateConflict) {
         String token = required(tokens(send(form(issuer().replace("/realms/campride", "/realms/master")
                 + "/protocol/openid-connect/token", Map.of("grant_type", "password", "client_id", "admin-cli",
                 "username", "admin", "password", adminPassword)))));
@@ -246,11 +263,15 @@ public final class KeycloakServer implements AutoCloseable {
                     .header("Content-Type", "application/json")
                     .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))));
+            if (tolerateConflict && answer.statusCode() == 409) {
+                return JSON.createObjectNode();
+            }
             if (answer.statusCode() >= 300) {
                 throw new IllegalStateException("Admin request " + method + " " + path + " answered "
                         + answer.statusCode());
             }
-            return JSON.readTree(answer.body());
+            return answer.body() == null || answer.body().isEmpty() ? JSON.createObjectNode()
+                    : JSON.readTree(answer.body());
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

@@ -485,7 +485,7 @@
       "optionalClientScopes": [
         "users.driver-verification.read"
       ]
-    }
+    }__EXTRA_CLIENTS__
   ],
-  "users": __USERS__
+  "users": __USERS____EXTRA_REALM__
 }
