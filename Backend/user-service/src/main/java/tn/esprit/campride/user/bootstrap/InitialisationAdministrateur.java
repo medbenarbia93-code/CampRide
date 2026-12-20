@@ -19,14 +19,17 @@ import tn.esprit.campride.user.repository.InitialisationAdminRepository;
 import tn.esprit.campride.user.repository.RoleRepository;
 import tn.esprit.campride.user.repository.UtilisateurRepository;
 import tn.esprit.campride.user.security.Uuids;
+import tn.esprit.campride.user.service.VerrouAdministration;
 
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
- * Gives the first administrator their role, once in the life of the database. Opt-in: does nothing unless
+ * Gives the first administrator their role, once in the life of the database. Opt-in: nothing is ever granted unless
  * {@code user.bootstrap.admin-subject} (USER_BOOTSTRAP_ADMIN_SUBJECT) names the Keycloak subject of an existing,
- * active profile. Runs after the migrations, on startup only: there is no endpoint. Writes to user_db only.
+ * active profile. Set or not, a startup that finds an administrator closes a still pending initialization. Runs after
+ * the migrations, on startup only: there is no endpoint. Writes to user_db only.
  *
  * <p>Logs never carry the subject or anything else about the person.
  */
@@ -42,18 +45,20 @@ public class InitialisationAdministrateur implements ApplicationRunner {
     private final UtilisateurRepository utilisateurs;
     private final RoleRepository roles;
     private final AttributionRoleRepository attributions;
+    private final VerrouAdministration verrou;
     private final TransactionTemplate transaction;
 
     public InitialisationAdministrateur(@Value("${user.bootstrap.admin-subject:}") String sujet,
                                         InitialisationAdminRepository initialisations,
                                         UtilisateurRepository utilisateurs, RoleRepository roles,
-                                        AttributionRoleRepository attributions,
+                                        AttributionRoleRepository attributions, VerrouAdministration verrou,
                                         PlatformTransactionManager transactions) {
         this.sujet = lire(sujet);
         this.initialisations = initialisations;
         this.utilisateurs = utilisateurs;
         this.roles = roles;
         this.attributions = attributions;
+        this.verrou = verrou;
         this.transaction = new TransactionTemplate(transactions);
     }
 
@@ -71,16 +76,10 @@ public class InitialisationAdministrateur implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         if (sujet == null) {
+            fermerSiAdministrateurExiste();
             return;
         }
-        Resultat resultat;
-        try {
-            resultat = transaction.execute(status -> initialiser());
-        } catch (RuntimeException e) {
-            // the type only: a database message may quote row values
-            throw new IllegalStateException("Administrator bootstrap failed, nothing was committed ("
-                    + e.getClass().getSimpleName() + ")");
-        }
+        Resultat resultat = enTransaction(this::initialiser);
         switch (resultat) {
             case ACCORDE -> log.warn("Administrator bootstrap: ADMINISTRATEUR granted to the configured profile; "
                     + "the initialization is consumed. Unset USER_BOOTSTRAP_ADMIN_SUBJECT and assign the "
@@ -93,6 +92,26 @@ public class InitialisationAdministrateur implements ApplicationRunner {
                     + "profile; nothing was changed. Register or reactivate it, then restart.");
             case MARQUEUR_ABSENT -> log.error("Administrator bootstrap: the initialisation_admin row is missing; "
                     + "nothing was granted. See the recovery procedure in the README.");
+        }
+    }
+
+    private void fermerSiAdministrateurExiste() {
+        switch (enTransaction(verrou::verrouiller)) {
+            case FERME -> log.warn("Administrator bootstrap: an administrator assignment already exists; the "
+                    + "pending initialization is consumed.");
+            case ABSENT -> log.error("Administrator bootstrap: the initialisation_admin row is missing; roles "
+                    + "cannot be changed. See the recovery procedure in the README.");
+            case INCHANGE -> { }
+        }
+    }
+
+    private <T> T enTransaction(Supplier<T> action) {
+        try {
+            return transaction.execute(status -> action.get());
+        } catch (RuntimeException e) {
+            // the type only: a database message may quote row values
+            throw new IllegalStateException("Administrator bootstrap failed, nothing was committed ("
+                    + e.getClass().getSimpleName() + ")");
         }
     }
 

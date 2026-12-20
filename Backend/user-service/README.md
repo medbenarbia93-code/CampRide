@@ -11,8 +11,9 @@
 | POST | `/api/utilisateurs` | Créer le profil après inscription Keycloak | 201, 400, 409 |
 | GET | `/api/utilisateurs/{id}` | Consulter un profil | 200, 401, 404 |
 | PATCH | `/api/utilisateurs/{id}` | Modifier ses informations | 200, 400, 401, 403, 404 |
-| GET | `/api/utilisateurs/{id}/roles` | Consulter les rôles | 200, 401, 403, 404 |
-| POST | `/api/utilisateurs/{id}/roles` | Attribuer un rôle (ADMIN) | 201, 403, 404, 409 |
+| GET | `/api/utilisateurs/{id}/roles` | Consulter les rôles | 200, 400, 401, 403, 404 |
+| POST | `/api/utilisateurs/{id}/roles` | Attribuer un rôle (ADMIN) | 201, 400, 401, 403, 404, 409 |
+| DELETE | `/api/utilisateurs/{id}/roles/{code}` | Retirer un rôle (ADMIN) | 204, 400, 401, 403, 404, 409 |
 | PATCH | `/api/utilisateurs/{id}/statut` | Suspendre ou réactiver (ADMIN) | 200, 403, 404 |
 
 ## Interactions
@@ -59,7 +60,7 @@ Le rôle s'ajoute aux rôles existants.
 ### Comportement
 | Situation au démarrage | Effet |
 |---|---|
-| variable absente ou vide | rien (la base n'est pas touchée) |
+| variable absente ou vide | aucun rôle accordé ; si un administrateur existe, l'initialisation est **consommée** |
 | une attribution `ADMINISTRATEUR` existe déjà, même sur un profil suspendu | aucun rôle accordé, initialisation **consommée** |
 | sujet sans profil, ou profil non `ACTIF` | rien ; le service démarre, réessayer au prochain démarrage |
 | sujet avec un profil `ACTIF` | rôle accordé, initialisation consommée |
@@ -68,7 +69,7 @@ Le rôle s'ajoute aux rôles existants.
 
 Le marqueur est la ligne unique `initialisation_admin` (`id = 1`, `initialise_le` NULL tant que rien n'est consommé). Elle est verrouillée avant toute vérification : plusieurs instances qui démarrent ensemble n'accordent le rôle qu'une fois.
 
-Tant que la variable n'a jamais été définie, le marqueur reste en attente, même si un administrateur a été ajouté à la main.
+Une attribution `ADMINISTRATEUR` existante ferme le marqueur dès qu'elle est **vue** : au démarrage (variable définie ou non) ou lors d'un changement de rôle par l'API, même refusé. Un administrateur ajouté puis retiré **à la main**, sans démarrage ni changement de rôle entre les deux, n'est pas vu.
 
 ### Reprise manuelle
 Si plus personne ne peut administrer (rôle retiré, unique administrateur suspendu ou parti), l'initialisation **n'est pas** un moyen de secours. Un opérateur de la base, après sauvegarde et vérification de l'identité, attribue le rôle directement et en garde la trace :
@@ -77,7 +78,48 @@ INSERT INTO attribution_role (utilisateur_id, role_id)
 SELECT u.id, r.id FROM utilisateur u, role r
 WHERE u.keycloak_subject = '<sub>' AND u.statut = 'ACTIF' AND r.code = 'ADMINISTRATEUR';
 ```
-Vérifier qu'une ligne a bien été insérée, puis attribuer le rôle de realm dans Keycloak. Ne pas remettre `initialise_le` à NULL. Si la ligne du marqueur a disparu, le service n'accorde rien (erreur dans le journal) : procéder de la même façon.
+Vérifier qu'une ligne a bien été insérée, puis attribuer le rôle de realm dans Keycloak. Ne pas remettre `initialise_le` à NULL. Si la ligne du marqueur a disparu, le service n'accorde rien et aucun rôle ne peut être changé par l'API (erreur dans le journal). La recréer **déjà consommée** :
+```sql
+INSERT INTO initialisation_admin (id, initialise_le) VALUES (1, UTC_TIMESTAMP());
+```
+
+## Rôles : `/api/utilisateurs/{subject}/roles`
+
+`{subject}` est le `sub` Keycloak. Rôles : `MEMBRE`, `CONDUCTEUR`, `ORGANISATEUR`, `ADMINISTRATEUR` (majuscules exactes).
+
+| Requête | Qui | Succès |
+|---|---|---|
+| `GET .../roles` | propriétaire (même suspendu) ou administrateur actif | 200 `{"keycloakSubject":"…","roles":["MEMBRE"]}` |
+| `POST .../roles` avec `{"code":"CONDUCTEUR"}` | administrateur actif | 201, même corps, `Location` |
+| `DELETE .../roles/CONDUCTEUR` | administrateur actif | 204 |
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"code":"CONDUCTEUR"}' http://localhost:8081/api/utilisateurs/$SUBJECT/roles
+```
+
+« Administrateur actif » = rôle `ADMINISTRATEUR` dans le jeton **et** dans `user_db`, profil `ACTIF`. Les machines sont refusées quels que soient les rôles de leur jeton. Pour les écritures, ce droit est **revérifié dans la transaction, après les verrous**.
+
+| Code | Cas |
+|---|---|
+| 400 | sujet non UUID, code inconnu, corps absent ou avec un autre champ |
+| 401 / 403 | jeton absent ou invalide / appelant non autorisé |
+| 404 | profil inconnu (`USER_NOT_FOUND`), ou rôle à retirer non attribué (sans `code`) |
+| 409 | rôle déjà attribué ; retrait de `MEMBRE` ; retrait du **dernier administrateur actif** |
+| 503 | conflit de verrou : réessayer |
+
+Les autres attributions ne sont jamais touchées. Un utilisateur suspendu peut recevoir ou perdre un rôle. Un administrateur peut retirer son propre rôle s'il en reste un autre actif.
+
+### Concurrence (à respecter aussi pour le statut)
+Tout ce qui change qui est administrateur passe par `VerrouAdministration` : la ligne `initialisation_admin` est verrouillée en premier, puis le profil de l'appelant, puis celui de la cible, puis l'écriture, en `READ COMMITTED`. Sans cette ligne, aucun rôle ne peut être changé (500). Les modifications faites directement en SQL échappent à ces protections.
+
+### Effets hors de `user_db`
+`user_db` fait foi ; **rien n'est envoyé à Keycloak** (pas d'API d'administration, pas de synchronisation automatique).
+- Un rôle attribué ou retiré n'apparaît dans les jetons qu'après synchronisation (manuelle pour l'instant) **puis** renouvellement du jeton.
+- Ici, le retrait d'`ADMINISTRATEUR` agit immédiatement (les droits sont vérifiés en base). Les services qui ne lisent que le jeton gardent l'ancien rôle jusqu'à son expiration après synchronisation.
+- Retrait de `CONDUCTEUR` : Carpooling n'est **pas** appelé. Sa vérification à distance refuse dès lors la publication et la modification de trajets (403), mais les trajets déjà publiés restent en ligne. L'annulation d'un trajet n'exige que le rôle du jeton : une fois le rôle retiré de Keycloak, le conducteur ne peut plus annuler ses trajets. Annulez-les **avant** la synchronisation.
+
+La documentation OpenAPI est sur `/swagger-ui/index.html` (`/v3/api-docs`).
 
 ## Sécurité (jetons Keycloak)
 
@@ -206,4 +248,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : persistance, sécurité, inscription, consultation, modification et initialisation du premier administrateur en place. La gestion des rôles et du statut n’est pas encore écrite.
+> État : persistance, sécurité, inscription, consultation, modification, rôles et initialisation du premier administrateur en place. La suspension de compte (statut) n’est pas encore écrite.

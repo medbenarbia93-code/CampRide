@@ -67,6 +67,7 @@ class MatriceAutorisationTest extends SecurityTestBase {
         creer(ADMIN_JETON_SEUL, StatutUtilisateur.ACTIF, CodeRole.MEMBRE);
         creer(ADMIN_BASE_SEULE, StatutUtilisateur.ACTIF, CodeRole.ADMINISTRATEUR);
         creer(ADMIN_SUSPENDU, StatutUtilisateur.SUSPENDU, CodeRole.ADMINISTRATEUR);
+        role(CodeRole.CONDUCTEUR); // assignable by the matrix
     }
 
     private Utilisateur creer(String subject, StatutUtilisateur statut, CodeRole code) {
@@ -123,9 +124,10 @@ class MatriceAutorisationTest extends SecurityTestBase {
                 new Ligne("read profile", () -> get(cible),                 401, 200, 403, 200, 403, 403, 403, 200),
                 new Ligne("update profile", () -> modification(cible),      401, 200, 403, 403, 403, 403, 403, 403),
                 new Ligne("read roles", () -> get(cible + "/roles"),        401, 200, 403, 200, 403, 403, 403, 403),
-                new Ligne("assign role", () -> post(cible + "/roles"),      401, 403, 403, 200, 403, 403, 403, 403),
+                new Ligne("assign role", () -> post(cible + "/roles").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"CONDUCTEUR\"}"),            401, 403, 403, 201, 403, 403, 403, 403),
                 new Ligne("remove role", () -> delete(cible + "/roles/CONDUCTEUR"),
-                                                                            401, 403, 403, 200, 403, 403, 403, 403),
+                                                                            401, 403, 403, 204, 403, 403, 403, 403),
                 new Ligne("change status", () -> patch(cible + "/statut"),  401, 403, 403, 200, 403, 403, 403, 403),
                 new Ligne("unlisted method", () -> put(cible),              401, 403, 403, 403, 403, 403, 403, 403),
                 new Ligne("unlisted list", () -> get("/api/utilisateurs"),  401, 403, 403, 403, 403, 403, 403, 403),

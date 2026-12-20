@@ -2,6 +2,7 @@ package tn.esprit.campride.user.bootstrap;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import tn.esprit.campride.user.repository.AttributionRoleRepository;
 import tn.esprit.campride.user.repository.InitialisationAdminRepository;
 import tn.esprit.campride.user.repository.RoleRepository;
 import tn.esprit.campride.user.repository.UtilisateurRepository;
+import tn.esprit.campride.user.service.VerrouAdministration;
 
 /** Configuration only; everything that touches a database is in {@code MySqlAdminBootstrapIT}. */
 class InitialisationAdministrateurTest {
@@ -25,14 +27,15 @@ class InitialisationAdministrateurTest {
 
     private InitialisationAdministrateur avec(String subject) {
         return new InitialisationAdministrateur(subject, initialisations, utilisateurs, roles, attributions,
-                transactions);
+                new VerrouAdministration(initialisations, attributions), transactions);
     }
 
     @Test
-    void whenUnsetTheDatabaseIsNotEvenOpened() {
+    void whenUnsetNoProfileOrRoleIsTouched() {
         avec("").run(new DefaultApplicationArguments());
 
-        verifyNoInteractions(initialisations, utilisateurs, roles, attributions, transactions);
+        verify(initialisations).findWithLockById(1); // only to close a pending marker
+        verifyNoInteractions(utilisateurs, roles, attributions);
     }
 
     @ParameterizedTest

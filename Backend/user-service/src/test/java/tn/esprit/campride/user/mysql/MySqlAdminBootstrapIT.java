@@ -91,6 +91,26 @@ class MySqlAdminBootstrapIT {
         assertThat(consumed(database)).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"ACTIF", "SUSPENDU"})
+    void anExistingAdministratorClosesTheMarkerEvenWhenNotConfigured(String statut, CapturedOutput output) {
+        String database = database();
+        profile(database, BOB, statut, "ADMINISTRATEUR");
+        profile(database, ALICE, "ACTIF", "MEMBRE");
+        List<String> assignments = rows(database, "select * from attribution_role order by 1, 2");
+
+        MySqlSupport.start(database).close();
+
+        assertThat(consumed(database)).isTrue();
+        assertThat(rows(database, "select * from attribution_role order by 1, 2")).isEqualTo(assignments);
+        assertThat(output.getAll()).contains("the pending initialization is consumed").doesNotContain(ALICE, BOB);
+
+        MySqlSupport.jdbc(database).update("delete a from attribution_role a join role r on r.id = a.role_id "
+                + "where r.code = 'ADMINISTRATEUR'");
+        start(database, ALICE);
+        assertThat(administrators(database)).isZero();
+    }
+
     @Test
     void grantsTheFirstAdministratorAndKeepsEveryOtherRole(CapturedOutput output) {
         String database = database();
@@ -294,7 +314,9 @@ class MySqlAdminBootstrapIT {
         assertThat(rows(database, "select * from utilisateur order by id")).isEqualTo(users);
         assertThat(rows(database, "select * from role order by id")).isEqualTo(roles);
         assertThat(rows(database, "select * from attribution_role order by 1, 2")).isEqualTo(assignments);
-        assertThat(rows(database, "select * from initialisation_admin")).containsExactly("1|null|");
+        // the V2 database already had an administrator (suspended): the pending marker is closed at once
+        assertThat(rows(database, "select * from initialisation_admin")).hasSize(1);
+        assertThat(consumed(database)).isTrue();
         assertThatThrownBy(() -> MySqlSupport.jdbc(database)
                 .update("insert into initialisation_admin (id) values (2)"))
                 .hasStackTraceContaining("ck_initialisation_admin_ligne_unique");

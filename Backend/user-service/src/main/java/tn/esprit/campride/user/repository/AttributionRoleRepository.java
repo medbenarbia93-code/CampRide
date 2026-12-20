@@ -17,6 +17,9 @@ public interface AttributionRoleRepository extends JpaRepository<AttributionRole
 
     boolean existsByRoleCode(CodeRole code);
 
+    boolean existsByRoleCodeAndUtilisateurStatutAndUtilisateurIdNot(
+            CodeRole code, StatutUtilisateur statut, UUID utilisateurId);
+
     boolean existsByUtilisateurKeycloakSubjectAndUtilisateurStatutAndRoleCode(
             UUID keycloakSubject, StatutUtilisateur statut, CodeRole code);
 }

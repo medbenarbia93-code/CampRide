@@ -62,6 +62,28 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return reponse(HttpStatus.BAD_REQUEST, "Identifiant invalide", request.getRequestURI(), List.of());
     }
 
+    @ExceptionHandler
+    public ResponseEntity<Object> roleInconnu(RoleInconnuException e, HttpServletRequest request) {
+        return reponse(HttpStatus.BAD_REQUEST, "Role inconnu", request.getRequestURI(), List.of());
+    }
+
+    @ExceptionHandler
+    public ResponseEntity<Object> attributionIntrouvable(AttributionIntrouvableException e,
+                                                         HttpServletRequest request) {
+        return reponse(HttpStatus.NOT_FOUND, "Role non attribue", request.getRequestURI(), List.of());
+    }
+
+    @ExceptionHandler
+    public ResponseEntity<Object> attributionExistante(AttributionDejaExistanteException e,
+                                                       HttpServletRequest request) {
+        return reponse(HttpStatus.CONFLICT, "Role deja attribue", request.getRequestURI(), List.of());
+    }
+
+    @ExceptionHandler
+    public ResponseEntity<Object> regleDeRole(RegleDeRoleException e, HttpServletRequest request) {
+        return reponse(HttpStatus.CONFLICT, e.getMessage(), request.getRequestURI(), List.of());
+    }
+
     /** A refusal decided inside a transaction, after the filter chain let the request through. */
     @ExceptionHandler
     public ResponseEntity<Object> accesRefuse(AccessDeniedException e, HttpServletRequest request) {
