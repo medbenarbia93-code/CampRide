@@ -23,7 +23,9 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import tn.esprit.campride.testsupport.ObservationAppelant;
 import tn.esprit.campride.user.entity.AttributionRole;
 import tn.esprit.campride.user.entity.AttributionRoleId;
 import tn.esprit.campride.user.entity.Role;
@@ -93,6 +95,10 @@ class MatriceAutorisationTest extends SecurityTestBase {
                 Map.of("roles", List.of("MEMBRE", "CONDUCTEUR", "ORGANISATEUR", "ADMINISTRATEUR"))));
     }
 
+    private static MockHttpServletRequestBuilder modification(String cible) {
+        return patch(cible).contentType(MediaType.APPLICATION_JSON).content("{}");
+    }
+
     private record Ligne(String nom, java.util.function.Supplier<MockHttpServletRequestBuilder> requete,
                          int... attendus) {
     }
@@ -115,7 +121,7 @@ class MatriceAutorisationTest extends SecurityTestBase {
                 // every person here already has a profile: 409 means authorized and refused by the business rule
                 new Ligne("register", () -> post("/api/utilisateurs"),      401, 409, 409, 409, 409, 409, 409, 403),
                 new Ligne("read profile", () -> get(cible),                 401, 200, 403, 200, 403, 403, 403, 200),
-                new Ligne("update profile", () -> patch(cible),             401, 200, 403, 403, 403, 403, 403, 403),
+                new Ligne("update profile", () -> modification(cible),      401, 200, 403, 403, 403, 403, 403, 403),
                 new Ligne("read roles", () -> get(cible + "/roles"),        401, 200, 403, 200, 403, 403, 403, 403),
                 new Ligne("assign role", () -> post(cible + "/roles"),      401, 403, 403, 200, 403, 403, 403, 403),
                 new Ligne("remove role", () -> delete(cible + "/roles/CONDUCTEUR"),
@@ -181,10 +187,16 @@ class MatriceAutorisationTest extends SecurityTestBase {
     void registrationNeedsNoProfileButModificationDoes() throws Exception {
         String nouveau = UUID.randomUUID().toString();
 
-        envoyer(get("/api/utilisateurs/" + nouveau), signer(personne(nouveau))).andExpect(status().isOk());
-        envoyer(patch("/api/utilisateurs/" + nouveau), signer(personne(nouveau))).andExpect(status().isForbidden());
+        String cible = "/api/utilisateurs/" + nouveau;
+
+        // reading is authorized without a profile: there is just nothing to find
+        envoyer(get(cible), signer(personne(nouveau)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
+        envoyer(modification(cible), signer(personne(nouveau))).andExpect(status().isForbidden());
         envoyer(post("/api/utilisateurs"), signer(personne(nouveau))).andExpect(status().isCreated());
-        envoyer(patch("/api/utilisateurs/" + nouveau), signer(personne(nouveau))).andExpect(status().isOk());
+        envoyer(get(cible), signer(personne(nouveau))).andExpect(status().isOk());
+        envoyer(modification(cible), signer(personne(nouveau))).andExpect(status().isOk());
     }
 
     @Test
@@ -214,9 +226,8 @@ class MatriceAutorisationTest extends SecurityTestBase {
 
         envoyer(get("/api/utilisateurs/" + PROPRIETAIRE), signer(verificateur(compteDeService)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.demande").value(PROPRIETAIRE))
-                .andExpect(jsonPath("$.appelant").value(compteDeService))
-                .andExpect(jsonPath("$.verificateur").value(true));
+                .andExpect(jsonPath("$.keycloakSubject").value(PROPRIETAIRE))
+                .andExpect(header().string(ObservationAppelant.APPELANT, compteDeService));
     }
 
     @Test
@@ -224,12 +235,12 @@ class MatriceAutorisationTest extends SecurityTestBase {
         String sienne = "/api/utilisateurs/" + PROPRIETAIRE; // the token's own subject is the requested one
         String token = machineAvecTousLesRoles(PROPRIETAIRE);
 
-        envoyer(get(sienne), token)
+        var lecture = envoyer(get(sienne), token)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.verificateur").value(true))
-                .andExpect(jsonPath("$.autorites").value(org.hamcrest.Matchers.containsInAnyOrder(
-                        "SCOPE_" + SCOPE, "CALLER_DRIVER_VERIFIER")));
-        envoyer(patch(sienne), token).andExpect(status().isForbidden());
+                .andExpect(jsonPath("$.email").doesNotExist())
+                .andReturn();
+        assertThat(autorites(lecture)).containsExactlyInAnyOrder("SCOPE_" + SCOPE, "CALLER_DRIVER_VERIFIER");
+        envoyer(modification(sienne), token).andExpect(status().isForbidden());
         envoyer(get(sienne + "/roles"), token).andExpect(status().isForbidden());
     }
 
@@ -262,8 +273,11 @@ class MatriceAutorisationTest extends SecurityTestBase {
         String cible = "/api/utilisateurs/" + PROPRIETAIRE;
 
         envoyer(get(cible), signer(personne(AUTRE).claim("scope", SCOPE))).andExpect(status().isForbidden());
-        envoyer(get(cible), signer(personne(PROPRIETAIRE).claim("scope", SCOPE)))
-                .andExpect(jsonPath("$.verificateur").value(false));
+        // served as the person it is: the full profile, without the verifier's authority
+        var lecture = envoyer(get(cible), signer(personne(PROPRIETAIRE).claim("scope", SCOPE)))
+                .andExpect(jsonPath("$.email").value(PROPRIETAIRE + "@campride.test"))
+                .andReturn();
+        assertThat(autorites(lecture)).contains("CALLER_HUMAN").doesNotContain("CALLER_DRIVER_VERIFIER");
     }
 
     @Test

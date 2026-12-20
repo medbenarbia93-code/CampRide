@@ -1,17 +1,11 @@
 package tn.esprit.campride.testsupport;
 
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RestController;
-import tn.esprit.campride.user.security.Autorisations;
-
-import java.util.Map;
 
 /**
  * Test-only handlers behind the real filter chain, for the routes that have no production controller yet: reaching
@@ -20,24 +14,6 @@ import java.util.Map;
  */
 @RestController
 public class RoutesSonde {
-
-    private final Autorisations acces;
-
-    public RoutesSonde(Autorisations acces) {
-        this.acces = acces;
-    }
-
-    @GetMapping("/api/utilisateurs/{subject}")
-    public Map<String, Object> consultation(@PathVariable String subject, Authentication authentication) {
-        return Map.of("demande", subject,
-                "appelant", String.valueOf(authentication.getName()),
-                "verificateur", acces.estVerificateurDeConducteur(authentication),
-                "autorites", authentication.getAuthorities().stream().map(GrantedAuthority::getAuthority).toList());
-    }
-
-    @PatchMapping("/api/utilisateurs/{subject}")
-    public void modification() {
-    }
 
     @GetMapping("/api/utilisateurs/{subject}/roles")
     public void roles() {

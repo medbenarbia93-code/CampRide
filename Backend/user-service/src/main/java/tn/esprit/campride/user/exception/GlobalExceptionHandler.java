@@ -8,11 +8,13 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import tn.esprit.campride.user.dto.ErrorResponseDTO;
 
@@ -47,6 +49,25 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 request.getRequestURI(), List.of());
     }
 
+    /** Carpooling recognises an unknown user by this code, and by nothing else. */
+    @ExceptionHandler
+    public ResponseEntity<Object> profilIntrouvable(ProfilIntrouvableException e, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ErrorResponseDTO(Instant.now(), 404,
+                HttpStatus.NOT_FOUND.getReasonPhrase(), "Profil introuvable", request.getRequestURI(), List.of(),
+                "USER_NOT_FOUND"));
+    }
+
+    @ExceptionHandler
+    public ResponseEntity<Object> sujetInvalide(SujetInvalideException e, HttpServletRequest request) {
+        return reponse(HttpStatus.BAD_REQUEST, "Identifiant invalide", request.getRequestURI(), List.of());
+    }
+
+    /** A refusal decided inside a transaction, after the filter chain let the request through. */
+    @ExceptionHandler
+    public ResponseEntity<Object> accesRefuse(AccessDeniedException e, HttpServletRequest request) {
+        return reponse(HttpStatus.FORBIDDEN, "Acces refuse", request.getRequestURI(), List.of());
+    }
+
     /** Deadlock or lock wait timeout: nothing was written, the request can be sent again. */
     @ExceptionHandler
     public ResponseEntity<Object> accesConcurrent(ConcurrencyFailureException e, HttpServletRequest request) {
@@ -56,7 +77,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler
     public ResponseEntity<Object> inattendue(Exception e, HttpServletRequest request) {
-        log.error("Request failed: {} {}{}", request.getMethod(), request.getRequestURI(), traceSansMessages(e));
+        // the route pattern, not the URI, which carries the user's subject
+        log.error("Request failed: {} {}{}", request.getMethod(),
+                request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE), traceSansMessages(e));
         return reponse(HttpStatus.INTERNAL_SERVER_ERROR, "Erreur interne", request.getRequestURI(), List.of());
     }
 

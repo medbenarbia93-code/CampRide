@@ -36,14 +36,23 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import tn.esprit.campride.testsupport.EmetteurDeTest;
 import tn.esprit.campride.user.entity.Role;
+import tn.esprit.campride.user.entity.Utilisateur;
 import tn.esprit.campride.user.enums.CodeRole;
 import tn.esprit.campride.user.repository.RoleRepository;
+import tn.esprit.campride.user.repository.UtilisateurRepository;
 
 @ExtendWith(OutputCaptureExtension.class)
 class AuthentificationJwtTest extends SecurityTestBase {
 
     @Autowired
     private RoleRepository roles;
+    @Autowired
+    private UtilisateurRepository utilisateurs;
+
+    /** For the tests that read a profile: only an existing one answers 200. */
+    private void profilExistant() {
+        utilisateurs.saveAndFlush(new Utilisateur(UUID.fromString(SUBJECT), "a", "b", "a@campride.test"));
+    }
 
     private static final String SUBJECT = "00000000-0000-4000-8000-00000000000a";
     private static final String PROFIL = "/api/utilisateurs/" + SUBJECT;
@@ -118,6 +127,7 @@ class AuthentificationJwtTest extends SecurityTestBase {
 
     @Test
     void acceptsAnAudienceAmongOthers() throws Exception {
+        profilExistant();
         envoyer(get(PROFIL), signer(personne(SUBJECT).audience(List.of("account", "user-service"))))
                 .andExpect(status().isOk());
     }
@@ -128,17 +138,20 @@ class AuthentificationJwtTest extends SecurityTestBase {
                 .claim("scope", "openid profile")
                 .claim("resource_access", Map.of("user-service", Map.of("roles", List.of("ORGANISATEUR")))));
 
-        envoyer(get(PROFIL), token)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.autorites").value(org.hamcrest.Matchers.containsInAnyOrder(
-                        "SCOPE_openid", "SCOPE_profile", "ROLE_MEMBRE", "ROLE_CONDUCTEUR", "CALLER_HUMAN")));
+        profilExistant();
+
+        assertThat(autorites(envoyer(get(PROFIL), token).andExpect(status().isOk()).andReturn()))
+                .containsExactlyInAnyOrder(
+                        "SCOPE_openid", "SCOPE_profile", "ROLE_MEMBRE", "ROLE_CONDUCTEUR", "CALLER_HUMAN");
     }
 
     @Test
     void toleratesAMalformedRoleClaim() throws Exception {
-        envoyer(get(PROFIL), signer(personne(SUBJECT).claim("realm_access", "ADMINISTRATEUR")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.autorites").value(org.hamcrest.Matchers.contains("CALLER_HUMAN")));
+        profilExistant();
+
+        assertThat(autorites(envoyer(get(PROFIL), signer(personne(SUBJECT).claim("realm_access", "ADMINISTRATEUR")))
+                .andExpect(status().isOk()).andReturn()))
+                .containsExactly("CALLER_HUMAN");
     }
 
     @Test
@@ -186,6 +199,7 @@ class AuthentificationJwtTest extends SecurityTestBase {
 
     @Test
     void keepsNoSession() throws Exception {
+        profilExistant();
         var resultat = envoyer(get(PROFIL), signer(personne(SUBJECT))).andExpect(status().isOk()).andReturn();
 
         assertThat(resultat.getRequest().getSession(false)).isNull();

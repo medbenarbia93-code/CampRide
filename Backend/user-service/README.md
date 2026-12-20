@@ -101,6 +101,51 @@ L'identifiant interne `utilisateur.id` n'est jamais exposé.
 
 Profil et rôle sont écrits dans une seule transaction. Les contraintes d'unicité de la base tranchent les inscriptions simultanées.
 
+## Consultation : `GET /api/utilisateurs/{subject}`
+
+`{subject}` est le `sub` Keycloak (UUID), **jamais** l'identifiant interne.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8081/api/utilisateurs/$SUBJECT
+```
+
+Propriétaire (même suspendu) ou administrateur actif (rôle dans le jeton **et** dans `user_db`) :
+```json
+{ "keycloakSubject": "…", "prenom": "Amal", "nom": "Ben Salah", "email": "amal@example.tn",
+  "telephone": null, "statut": "ACTIF", "roles": ["MEMBRE"] }
+```
+
+Compte de service de vérification des conducteurs (Carpooling), **exactement** ces trois champs, quels que soient les rôles de son jeton :
+```json
+{ "keycloakSubject": "…", "statut": "SUSPENDU", "roles": ["MEMBRE", "CONDUCTEUR"] }
+```
+`roles` est toujours une liste (vide s'il n'y en a aucun). Un profil suspendu répond 200 avec `SUSPENDU`.
+
+| Code | Cas |
+|---|---|
+| 200 | profil trouvé |
+| 400 | `{subject}` n'est pas un UUID (appelant autorisé à lire tous les profils) |
+| 401 | jeton absent ou invalide |
+| 403 | autre personne, que le profil existe ou non ; machine sans le scope |
+| 404 | appelant autorisé, profil inconnu : `"code": "USER_NOT_FOUND"` |
+
+## Modification : `PATCH /api/utilisateurs/{subject}`
+
+Réservée au **propriétaire actif** (ni suspendu, ni administrateur pour le compte d'autrui). Seul `telephone` est modifiable : le nom et l'email viennent de Keycloak (et ne sont pas resynchronisés après l'inscription).
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"telephone":"+216 55 000 000"}' http://localhost:8081/api/utilisateurs/$SUBJECT
+```
+
+| Corps | Effet |
+|---|---|
+| `{"telephone":"+216 55 000 000"}` | remplace (mêmes règles qu'à l'inscription, 50 caractères au maximum) |
+| `{"telephone":null}` ou `{"telephone":""}` | supprime |
+| `{}` | ne change rien |
+
+Réponse 200 : le profil complet, comme en consultation. 400 : corps absent, invalide ou champ non accepté. 401 / 415 / 503 : comme à l'inscription. 403 : pas le propriétaire, profil suspendu ou inexistant ; l'éligibilité est revérifiée sur la ligne verrouillée dans la transaction d'écriture. Deux modifications simultanées réussissent toutes deux : la dernière l'emporte.
+
 ## Tests
 
 ```bash
@@ -108,4 +153,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : persistance, sécurité et inscription en place. La consultation, la modification, les rôles et le statut ne sont pas encore écrits.
+> État : persistance, sécurité, inscription, consultation et modification en place. La gestion des rôles et du statut n’est pas encore écrite.
