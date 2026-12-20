@@ -62,9 +62,27 @@ La vérification du conducteur (`GET /api/utilisateurs/{sub du conducteur}`) est
 
 L'obtention du jeton est bornée par `carpooling.user-service.token.connect-timeout` (1 s) et `read-timeout` (2 s). Jeton impossible à obtenir ou refusé : **503**, aucune écriture (trajet ou outbox), et aucun appel sans authentification. Ne pas activer la journalisation Feign `HEADERS`/`FULL` pour `user-service` : elle écrirait le jeton dans les journaux.
 
+### Erreurs et disjoncteur
+
+| Situation | Réponse | Disjoncteur | Motif journalisé |
+|---|---|---|---|
+| `404` avec `{"code":"USER_NOT_FOUND"}` | **403** | ignoré | (aucun) |
+| Suspendu, rôle manquant, sujet différent | **403** | succès (réponse valide) | (aucun) |
+| Autre `404` (route absente, corps inconnu), `5xx`, réseau | 503 | échec | `USER_SERVICE_UNAVAILABLE` |
+| `200` illisible, vide ou sans `keycloakSubject`, `statut` ou `roles` | 503 | échec | `INVALID_USER_SERVICE_RESPONSE` |
+| Appel au-delà de 5 s ; circuit ouvert | 503 | échec ; — | `CALL_TIMEOUT`, `CIRCUIT_OPEN` |
+| Secret absent ou refusé, scope refusé, demande de jeton refusée | 503 | ignoré | `TOKEN_NOT_CONFIGURED`, `INVALID_CLIENT_CREDENTIALS`, `INVALID_SCOPE`, `TOKEN_REQUEST_REJECTED` |
+| Point de terminaison des jetons lent, injoignable, `5xx` ou réponse illisible | 503 | échec | `TOKEN_ENDPOINT_TIMEOUT`, `TOKEN_ENDPOINT_UNAVAILABLE`, `INVALID_TOKEN_RESPONSE` |
+| `401` avec `WWW-Authenticate: Bearer error="invalid_token"` | 503, jeton évincé | échec | `SERVICE_TOKEN_REJECTED` |
+| `403` avec `error="insufficient_scope"` | 503, jeton conservé | ignoré | `INSUFFICIENT_SCOPE` |
+| Autre `401`/`403` | 503, jeton conservé | échec | `ACCESS_DENIED` |
+
+Les motifs apparaissent dans un avertissement `Service utilisateur indisponible : <MOTIF>`, sans message d'exception, en-tête ni jeton ; la réponse HTTP reste générique. Ce service ne relance pas, et la relance du load balancer est désactivée pour `user-service` seulement (`spring.cloud.loadbalancer.clients.user-service.retry.max-retries-on-next-service-instance: 0` ; ne pas la remplacer par `retry.enabled: false`, qui fait échouer tous les appels avec OpenFeign 4.1.3), une consultation qui dépasse le délai émet une seule requête, sans bascule vers une autre instance. Après une éviction, c'est la requête suivante qui obtient un nouveau jeton, et le rejet tardif d'un ancien jeton n'évince pas le nouveau. « Ignoré » = ni succès ni échec (`ignore-exceptions` dans `application.yml`). Une erreur de configuration OAuth n'ouvre donc jamais le circuit : chaque publication retente l'obtention du jeton jusqu'à correction.
+
 ### Contrat **provisoire** (à confirmer avec User Service et le realm partagé)
 - Realm : client `carpooling-user-reader` confidentiel, comptes de service uniquement ; scope `users.driver-verification.read` qui lui est réservé ; *audience mapper* ajoutant `user-service` à `aud`.
 - User Service : accepte sur `GET /api/utilisateurs/{id}` un jeton dont `aud` contient `user-service`, `azp` est `carpooling-user-reader` et `scope` contient `users.driver-verification.read` ; `{id}` est le **sujet Keycloak** ; la réponse contient `keycloakSubject`, `statut` (`ACTIF`) et `roles` (`CONDUCTEUR`).
+- User Service : un sujet inconnu est signalé par `404` et un corps JSON `{"code":"USER_NOT_FOUND"}` ; les refus de jeton suivent la RFC 6750 (`WWW-Authenticate` avec `error="invalid_token"` ou `"insufficient_scope"`). Sans ces marqueurs exacts, la réponse est traitée comme une panne (503) et aucun jeton n'est évincé.
 
 ## Migrations de base de données (Flyway)
 

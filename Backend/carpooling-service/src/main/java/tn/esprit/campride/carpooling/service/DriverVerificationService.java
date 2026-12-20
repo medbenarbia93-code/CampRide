@@ -1,6 +1,8 @@
 package tn.esprit.campride.carpooling.service;
 
 import tn.esprit.campride.carpooling.client.UserServiceClient;
+import tn.esprit.campride.carpooling.client.UserServiceException;
+import tn.esprit.campride.carpooling.client.UserServiceException.Reason;
 import tn.esprit.campride.carpooling.dto.UserResponseDTO;
 import tn.esprit.campride.carpooling.exception.ConducteurNonEligibleException;
 import tn.esprit.campride.carpooling.exception.ServiceUtilisateurIndisponibleException;
@@ -30,9 +32,9 @@ public class DriverVerificationService {
     public void verifierConducteurActif(UUID conducteurId) {
         UserResponseDTO user = fetch(conducteurId);
 
-        if (user == null || isBlank(user.getKeycloakSubject()) || isBlank(user.getStatut())
-                || user.getRoles() == null) {
-            throw new ServiceUtilisateurIndisponibleException("Reponse du service utilisateur invalide", null);
+        if (user == null || !user.estComplet()) { // the client already rejects this; never assume eligibility
+            throw new ServiceUtilisateurIndisponibleException(
+                    "Service utilisateur indisponible : " + Reason.INVALID_USER_SERVICE_RESPONSE, null);
         }
         if (!user.getKeycloakSubject().trim().equalsIgnoreCase(conducteurId.toString())) {
             throw new ConducteurNonEligibleException("Identite du conducteur non concordante");
@@ -49,11 +51,12 @@ public class DriverVerificationService {
         try {
             return userServiceClient.getUtilisateur(conducteurId);
         } catch (RuntimeException e) { // Feign errors, timeouts, open circuit, decoding failures
-            throw new ServiceUtilisateurIndisponibleException("Service utilisateur indisponible", e);
+            Reason reason = UserServiceException.reasonOf(e);
+            if (reason == Reason.USER_NOT_FOUND) {
+                throw new ConducteurNonEligibleException("Utilisateur inconnu");
+            }
+            // the reason only: exception messages from below may quote payloads
+            throw new ServiceUtilisateurIndisponibleException("Service utilisateur indisponible : " + reason, e);
         }
-    }
-
-    private static boolean isBlank(String s) {
-        return s == null || s.isBlank();
     }
 }

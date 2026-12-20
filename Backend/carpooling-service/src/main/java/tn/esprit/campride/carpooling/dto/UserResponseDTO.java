@@ -9,6 +9,12 @@ public class UserResponseDTO {
     private String statut;
     private List<String> roles;
 
+    /** Whether every field needed to decide on a driver is there. */
+    public boolean estComplet() {
+        return keycloakSubject != null && !keycloakSubject.isBlank()
+                && statut != null && !statut.isBlank() && roles != null;
+    }
+
     public String getKeycloakSubject() { return keycloakSubject; }
     public void setKeycloakSubject(String keycloakSubject) { this.keycloakSubject = keycloakSubject; }
     public String getStatut() { return statut; }

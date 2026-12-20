@@ -11,10 +11,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.cloud.openfeign.FeignClientBuilder;
 import org.springframework.context.ApplicationContext;
@@ -48,7 +51,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -68,8 +73,8 @@ import static org.mockito.Mockito.doReturn;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:keycloak_user_it;MODE=MySQL;DB_CLOSE_DELAY=-1",
-        "spring.rabbitmq.port=1",
-        "resilience4j.timelimiter.configs.default.timeout-duration=10s"}) // so the token timeout is what bounds
+        "spring.rabbitmq.port=1"})
+@ExtendWith(OutputCaptureExtension.class)
 class KeycloakUserServiceClientIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -93,6 +98,8 @@ class KeycloakUserServiceClientIT {
         final List<String> unrelated = new CopyOnWriteArrayList<>();
         volatile String driverStatus = "ACTIF";
         volatile int forcedStatus; // 0: decided by the token
+        volatile boolean unknownUser;
+        final Set<String> revoked = ConcurrentHashMap.newKeySet(); // tokens now refused as invalid_token
         final CountDownLatch releaseSlow = new CountDownLatch(1);
         private final ExecutorService threads = Executors.newCachedThreadPool();
         private final HttpServer server;
@@ -128,7 +135,8 @@ class KeycloakUserServiceClientIT {
         }
 
         int judge(String authorization) {
-            if (authorization == null || !authorization.startsWith("Bearer ")) {
+            if (authorization == null || !authorization.startsWith("Bearer ")
+                    || revoked.contains(authorization.substring(7))) {
                 return 401;
             }
             try {
@@ -145,7 +153,16 @@ class KeycloakUserServiceClientIT {
             String path = exchange.getRequestURI().getPath();
             String authorization = exchange.getRequestHeaders().getFirst("Authorization");
             int status = forcedStatus != 0 ? forcedStatus : judge(authorization);
+            if (status == 200 && unknownUser) {
+                lookups.add(new Lookup(path, authorization, 404));
+                answer(exchange, 404, "{\"code\":\"USER_NOT_FOUND\"}");
+                return;
+            }
             lookups.add(new Lookup(path, authorization, status));
+            if (forcedStatus == 0 && (status == 401 || status == 403)) { // as a Spring resource server does
+                exchange.getResponseHeaders().add("WWW-Authenticate",
+                        "Bearer error=\"" + (status == 401 ? "invalid_token" : "insufficient_scope") + "\"");
+            }
             answer(exchange, status, status != 200 ? "" : """
                     {"keycloakSubject":"%s","statut":"%s","roles":["CONDUCTEUR"]}"""
                     .formatted(path.substring(path.lastIndexOf('/') + 1), driverStatus));
@@ -200,7 +217,7 @@ class KeycloakUserServiceClientIT {
         production.forEach((k, v) -> {
             String key = k.toString();
             if (key.startsWith("spring.security.") || key.startsWith("carpooling.security.")
-                    || key.startsWith("carpooling.user-service.")) {
+                    || key.startsWith("carpooling.user-service.") || key.startsWith("resilience4j.")) {
                 registry.add(key, () -> v);
             }
         });
@@ -230,6 +247,8 @@ class KeycloakUserServiceClientIT {
         stub.unrelated.clear();
         stub.driverStatus = "ACTIF";
         stub.forcedStatus = 0;
+        stub.unknownUser = false;
+        stub.revoked.clear();
         driverToken = keycloak.userToken("campride-web", "conducteur", null);
     }
 
@@ -297,6 +316,28 @@ class KeycloakUserServiceClientIT {
         assertThat(databaseState()).as("no trip or outbox write").isEqualTo(before);
     }
 
+    private CircuitBreaker circuit() {
+        return breakers.getAllCircuitBreakers().stream()
+                .filter(cb -> cb.getName().startsWith("UserServiceClient")).findFirst().orElseThrow();
+    }
+
+    private void assertCircuitUntouched() {
+        assertThat(circuit().getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+        assertThat(circuit().getMetrics().getNumberOfBufferedCalls()).isZero();
+    }
+
+    private int search() {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/trajets")).build();
+        return http.sendAsync(request, HttpResponse.BodyHandlers.discarding()).join().statusCode();
+    }
+
+    /** The reason is logged, and nothing that looks like a token. */
+    private static void assertDiagnosed(CapturedOutput output, String reason) {
+        assertThat(output.getAll().contains("Service utilisateur indisponible : " + reason))
+                .as("diagnostic %s logged", reason).isTrue();
+        assertThat(output.getAll().contains("eyJ")).as("a token was logged").isFalse();
+    }
+
     private void useRegistration(UnaryOperator<ClientRegistration.Builder> change) {
         ClientRegistration production = registrations.findByRegistrationId("user-service");
         doReturn(change.apply(ClientRegistration.withClientRegistration(production)).build())
@@ -362,11 +403,29 @@ class KeycloakUserServiceClientIT {
     // ------------------------------------------------------------------ failures: 503, nothing sent, nothing written
 
     @Test
-    void wrongClientSecret_yields503_withoutCallingUserService() {
+    void wrongClientSecret_yields503_withoutCallingUserService_norOpeningTheCircuit(CapturedOutput output) {
         String vehicle = vehicle();
-        useRegistration(r -> r.clientSecret("wrong-" + UUID.randomUUID()));
-        assertPublicationRefused(503, vehicle);
+        String wrong = "wrong-" + UUID.randomUUID();
+        useRegistration(r -> r.clientSecret(wrong));
+        for (int i = 0; i < 6; i++) { // more than the 5 calls after which failures would open it
+            assertPublicationRefused(503, vehicle);
+        }
         assertThat(stub.lookups).isEmpty();
+        assertCircuitUntouched();
+        assertDiagnosed(output, "INVALID_CLIENT_CREDENTIALS");
+        assertThat(output.getAll().contains(wrong)).as("secret logged").isFalse();
+    }
+
+    @Test
+    void unknownScope_isDiagnosed_andDoesNotOpenTheCircuit(CapturedOutput output) {
+        String vehicle = vehicle();
+        useRegistration(r -> r.scope("scope.inexistant"));
+        for (int i = 0; i < 6; i++) {
+            assertPublicationRefused(503, vehicle);
+        }
+        assertThat(stub.lookups).isEmpty();
+        assertCircuitUntouched();
+        assertDiagnosed(output, "INVALID_SCOPE");
     }
 
     @Test
@@ -375,33 +434,36 @@ class KeycloakUserServiceClientIT {
         useRegistration(r -> r.clientSecret(""));
         assertPublicationRefused(503, vehicle);
         assertThat(stub.lookups).isEmpty();
-        driverToken = null;
-        HttpRequest search = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/trajets")).build();
-        assertThat(http.sendAsync(search, HttpResponse.BodyHandlers.discarding()).join().statusCode())
-                .isEqualTo(200);
+        assertThat(search()).isEqualTo(200);
     }
 
     @Test
-    void unreachableTokenEndpoint_yields503_withoutCallingUserService() throws IOException {
+    void unreachableTokenEndpoint_yields503_andOpensTheCircuit(CapturedOutput output) throws IOException {
         String vehicle = vehicle();
         int closedPort;
         try (ServerSocket socket = new ServerSocket(0)) {
             closedPort = socket.getLocalPort();
         }
         useRegistration(r -> r.tokenUri("http://127.0.0.1:" + closedPort + "/token"));
-        assertPublicationRefused(503, vehicle);
+        for (int i = 0; i < 5; i++) {
+            assertPublicationRefused(503, vehicle);
+        }
+        assertThat(circuit().getState()).isEqualTo(CircuitBreaker.State.OPEN);
         assertThat(stub.lookups).isEmpty();
+        assertDiagnosed(output, "TOKEN_ENDPOINT_UNAVAILABLE");
     }
 
     @Test
-    void silentTokenEndpoint_isAbandonedAfterTheReadTimeout() {
+    void silentTokenEndpoint_isAbandonedAfterTheReadTimeout(CapturedOutput output) {
         String vehicle = vehicle();
         useRegistration(r -> r.tokenUri(stub.url() + "/slow-token"));
         long start = System.nanoTime();
         assertPublicationRefused(503, vehicle);
         assertThat(Duration.ofNanos(System.nanoTime() - start))
-                .isBetween(Duration.ofSeconds(2), Duration.ofSeconds(6)); // read-timeout PT2S
+                .isBetween(Duration.ofSeconds(2), Duration.ofMillis(4500)); // read-timeout PT2S, under the 5 s budget
         assertThat(stub.lookups).isEmpty();
+        assertThat(circuit().getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        assertDiagnosed(output, "TOKEN_ENDPOINT_TIMEOUT");
     }
 
     @Test
@@ -423,6 +485,70 @@ class KeycloakUserServiceClientIT {
         stub.driverStatus = "SUSPENDU";
         assertPublicationRefused(403, vehicle);
         assertThat(stub.lookups).hasSize(1);
+    }
+
+    // ------------------------------------------------------------------ circuit and token recovery
+
+    @Test
+    void unknownUser_is403_andNeverOpensTheCircuit() {
+        String vehicle = vehicle();
+        stub.unknownUser = true;
+        for (int i = 0; i < 8; i++) {
+            assertPublicationRefused(403, vehicle);
+        }
+        assertThat(stub.lookups).hasSize(8);
+        assertCircuitUntouched();
+    }
+
+    @Test
+    void outage_opensTheCircuit_searchStaysUp_andPublicationRecovers(CapturedOutput output) {
+        String vehicle = vehicle();
+        stub.forcedStatus = 500;
+        for (int i = 0; i < 5; i++) {
+            assertPublicationRefused(503, vehicle);
+        }
+        assertThat(circuit().getState()).isEqualTo(CircuitBreaker.State.OPEN);
+        stub.forcedStatus = 0; // recovered, but the circuit is still open
+        assertPublicationRefused(503, vehicle);
+        assertThat(stub.lookups).hasSize(5);
+        assertThat(search()).isEqualTo(200);
+        assertDiagnosed(output, "USER_SERVICE_UNAVAILABLE");
+        assertDiagnosed(output, "CIRCUIT_OPEN");
+
+        circuit().transitionToHalfOpenState(); // instead of waiting 30 s
+        for (int i = 0; i < 3; i++) {
+            assertThat(publish(vehicle).statusCode()).isEqualTo(201);
+        }
+        assertThat(circuit().getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+    }
+
+    @Test
+    void rejectedCachedToken_isEvicted_andTheNextPublicationUsesAFreshOne(CapturedOutput output) {
+        String vehicle = vehicle();
+        assertThat(publish(vehicle).statusCode()).isEqualTo(201);
+        String first = stub.lookups.get(0).token();
+        stub.revoked.add(first);
+
+        assertPublicationRefused(503, vehicle);
+        assertThat(stub.lookups).as("no replay within the request").hasSize(2);
+        assertThat(publish(vehicle).statusCode()).isEqualTo(201);
+
+        assertThat(stub.lookups.get(2).token().equals(first)).as("same token sent again").isFalse();
+        assertDiagnosed(output, "SERVICE_TOKEN_REJECTED");
+        assertThat(output.getAll().contains(first)).as("token logged").isFalse();
+    }
+
+    @Test
+    void tokenWithoutTheReadScope_isInsufficient_andIsNotRefreshed(CapturedOutput output) {
+        String vehicle = vehicle();
+        useRegistration(r -> r.scope("basic")); // the read scope is optional: not asked, not granted
+        for (int i = 0; i < 6; i++) {
+            assertPublicationRefused(503, vehicle);
+        }
+        assertThat(stub.lookups).hasSize(6).allMatch(l -> l.answered() == 403);
+        assertThat(stub.lookups.stream().map(Lookup::token).distinct().count()).as("tokens used").isEqualTo(1);
+        assertCircuitUntouched();
+        assertDiagnosed(output, "INSUFFICIENT_SCOPE");
     }
 
     // ------------------------------------------------------------------ isolation
