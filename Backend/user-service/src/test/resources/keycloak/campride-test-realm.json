@@ -622,6 +622,26 @@
       ]
     },
     {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "username": "administrateur2",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "administrateur2",
+      "email": "administrateur2@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "MEMBRE",
+        "ADMINISTRATEUR"
+      ]
+    },
+    {
       "username": "service-account-carpooling-user-reader",
       "enabled": true,
       "serviceAccountClientId": "carpooling-user-reader",

@@ -32,7 +32,7 @@ import tn.esprit.campride.user.UserServiceApplication;
  * with the repository's infra/mysql/init.sql, on a dynamically mapped port. Each test works in its own database, and
  * nothing here can reach an existing one. If Docker is missing the tests fail loudly; they are never skipped.
  */
-final class MySqlSupport {
+public final class MySqlSupport {
 
     private static final Path INIT_SQL = Path.of("").toAbsolutePath().resolve("../../infra/mysql/init.sql")
             .normalize();
@@ -63,12 +63,12 @@ final class MySqlSupport {
         return new DriverManagerDataSource(url(database), MYSQL.getUsername(), MYSQL.getPassword());
     }
 
-    static JdbcTemplate jdbc(String database) {
+    public static JdbcTemplate jdbc(String database) {
         return new JdbcTemplate(dataSource(database));
     }
 
     /** An empty database with the server's default collation, as createDatabaseIfNotExist would create it. */
-    static String emptyDatabase() {
+    public static String emptyDatabase() {
         String name = "it_" + DATABASES.incrementAndGet();
         jdbc("user_db").execute("CREATE DATABASE " + name);
         return name;
@@ -105,7 +105,7 @@ final class MySqlSupport {
     }
 
     /** DDL, triggers and every row of every table (the Flyway history included): equal means untouched. */
-    static String snapshot(String database) {
+    public static String snapshot(String database) {
         JdbcTemplate jdbc = jdbc(database);
         StringBuilder out = new StringBuilder();
         List<String> tables = jdbc.queryForList("select table_name from information_schema.tables "
@@ -128,7 +128,7 @@ final class MySqlSupport {
     }
 
     /** "version type success" of each history row, in order. */
-    static List<String> history(String database) {
+    public static List<String> history(String database) {
         return jdbc(database).query("select version, type, success from flyway_schema_history "
                 + "order by installed_rank",
                 (rs, i) -> rs.getString(1) + " " + rs.getString(2) + " " + rs.getBoolean(3));
@@ -149,7 +149,7 @@ final class MySqlSupport {
      * shadows it on the classpath). Only the datasource and the external services are overridden, as command-line
      * arguments (highest precedence); Flyway, ddl-auto and the migration strategy are never touched.
      */
-    static ConfigurableApplicationContext start(String database, String... extra) {
+    public static ConfigurableApplicationContext start(String database, String... extra) {
         List<String> args = new ArrayList<>(List.of(
                 "--spring.config.location=" + productionConfigLocation(),
                 "--spring.datasource.url=" + url(database),

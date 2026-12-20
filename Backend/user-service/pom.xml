@@ -18,6 +18,9 @@
     <!-- integration test packages left out of compilation; each opt-in profile sets its own to "none" -->
     <it.mysql.exclude>**/mysql/**</it.mysql.exclude>
     <it.keycloak.exclude>**/keycloak/**</it.keycloak.exclude>
+    <!-- the full-stack tests need both: each profile lifts one of these two, and either one excludes them -->
+    <it.fullstack.without-mysql>**/fullstack/**</it.fullstack.without-mysql>
+    <it.fullstack.without-keycloak>**/fullstack/**</it.fullstack.without-keycloak>
   </properties>
   <dependencies>
     <dependency>
@@ -103,6 +106,8 @@
           <testExcludes>
             <testExclude>${it.mysql.exclude}</testExclude>
             <testExclude>${it.keycloak.exclude}</testExclude>
+            <testExclude>${it.fullstack.without-mysql}</testExclude>
+            <testExclude>${it.fullstack.without-keycloak}</testExclude>
           </testExcludes>
         </configuration>
       </plugin>
@@ -117,6 +122,7 @@
         <!-- Docker Engine 29 rejects the API version used by the Spring Boot 3.3.5 default Testcontainers -->
         <testcontainers.version>1.21.4</testcontainers.version>
         <it.mysql.exclude>none</it.mysql.exclude>
+        <it.fullstack.without-mysql>none</it.fullstack.without-mysql>
       </properties>
       <dependencies>
         <dependency>
@@ -152,13 +158,14 @@
     <!--
       Opt-in, needs Docker: mvn -Pkeycloak-it test. A disposable Keycloak (version of docker-compose.yml) with the
       test-only realm of src/test/resources/keycloak; runs the Keycloak*IT classes next to the H2 tests. May be
-      combined with mysql-it.
+      combined with mysql-it, which also compiles the full-stack tests (real Keycloak and real MySQL).
     -->
     <profile>
       <id>keycloak-it</id>
       <properties>
         <testcontainers.version>1.21.4</testcontainers.version>
         <it.keycloak.exclude>none</it.keycloak.exclude>
+        <it.fullstack.without-keycloak>none</it.fullstack.without-keycloak>
       </properties>
       <dependencies>
         <dependency>

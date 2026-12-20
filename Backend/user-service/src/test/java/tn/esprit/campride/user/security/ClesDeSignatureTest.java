@@ -17,6 +17,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -152,7 +153,8 @@ class ClesDeSignatureTest {
 
     @Test
     void anyOtherValidationFailureIsNotCalledAnOutage() {
-        var filtre = new FiltreClesIndisponibles(new ReponsesErreurSecurite(null));
+        var filtre = new FiltreClesIndisponibles(new ReponsesErreurSecurite(null),
+                new RecuperationDesCles(Duration.ofMillis(500), Duration.ofSeconds(1)));
         var panne = new AuthenticationServiceException("x", new JwtException("x", new JOSEException("x")));
         var reponse = new MockHttpServletResponse();
 

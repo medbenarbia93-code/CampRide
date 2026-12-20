@@ -11,17 +11,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
-import java.net.URI;
-import java.net.URL;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -31,12 +26,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
-import tn.esprit.campride.user.UserServiceApplication;
 
 /**
  * Access tokens issued by a real Keycloak, sent over real HTTP to the application started with its PRODUCTION
@@ -53,7 +46,6 @@ class KeycloakAuthenticationIT {
     private static final String ADMINISTRATEUR = "00000000-0000-4000-8000-000000000005";
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
     private static KeycloakServer keycloak;
     private static ConfigurableApplicationContext app;
@@ -61,38 +53,15 @@ class KeycloakAuthenticationIT {
     private static String racine;
 
     @BeforeAll
-    static void start() throws IOException {
+    static void start() {
         keycloak = new KeycloakServer();
-        app = new SpringApplicationBuilder(UserServiceApplication.class).run(
-                "--spring.config.location=" + productionConfig(),
-                "--spring.datasource.url=jdbc:h2:mem:keycloak_it;MODE=MySQL;DB_CLOSE_DELAY=-1",
-                "--spring.datasource.username=sa",
-                "--spring.datasource.password=",
-                "--spring.flyway.enabled=false",
-                "--spring.jpa.hibernate.ddl-auto=create-drop",
-                "--USER_KEYCLOAK_ISSUER_URI=" + keycloak.issuer(), // the variable production reads
-                "--server.port=0",
-                "--spring.main.banner-mode=off",
-                "--spring.cloud.config.enabled=false",
-                "--spring.cloud.config.import-check.enabled=false",
-                "--eureka.client.enabled=false");
+        app = UserServiceApp.startOnH2(keycloak.issuer());
         jdbc = app.getBean(JdbcTemplate.class);
-        racine = "http://127.0.0.1:" + app.getEnvironment().getProperty("local.server.port");
+        racine = UserServiceApp.address(app);
         for (String code : List.of("MEMBRE", "CONDUCTEUR", "ORGANISATEUR", "ADMINISTRATEUR")) {
             jdbc.update("insert into role (id, code, libelle) values (?, ?, ?)",
                     UUID.randomUUID().toString(), code, code);
         }
-    }
-
-    private static String productionConfig() throws IOException {
-        Enumeration<URL> all = KeycloakAuthenticationIT.class.getClassLoader().getResources("application.yml");
-        while (all.hasMoreElements()) {
-            URL url = all.nextElement();
-            if (url.getPath().contains("/classes/") && !url.getPath().contains("/test-classes/")) {
-                return url.toExternalForm();
-            }
-        }
-        throw new IllegalStateException("production application.yml not found on the classpath");
     }
 
     @AfterAll
@@ -121,39 +90,19 @@ class KeycloakAuthenticationIT {
     // --- helpers ---
 
     private static HttpResponse<String> call(String method, String path, String token, String body) {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(racine + path))
-                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
-                        : HttpRequest.BodyPublishers.ofString(body));
-        if (token != null) {
-            request.header("Authorization", "Bearer " + token);
-        }
-        if (body != null) {
-            request.header("Content-Type", "application/json");
-        }
-        try {
-            return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
+        return UserServiceApp.call(racine, method, path, token, body);
     }
 
     private static int status(String method, String path, String token, String body) {
         return call(method, path, token, body).statusCode();
     }
 
-    private static JsonNode json(HttpResponse<String> response) throws IOException {
-        return JSON.readTree(response.body());
+    private static JsonNode json(HttpResponse<String> response) {
+        return UserServiceApp.json(response);
     }
 
-    private static JsonNode claims(String token) throws IOException {
-        return part(token, 1);
-    }
-
-    private static JsonNode part(String token, int index) throws IOException {
-        return JSON.readTree(Base64.getUrlDecoder().decode(token.split("\\.")[index]));
+    private static JsonNode claims(String token) {
+        return UserServiceApp.claims(token);
     }
 
     private static List<String> texts(JsonNode node) {
@@ -186,7 +135,7 @@ class KeycloakAuthenticationIT {
         String person = keycloak.userToken("conducteur");
         String machine = keycloak.machineToken(VERIFICATION_SCOPE);
 
-        JsonNode header = part(person, 0);
+        JsonNode header = UserServiceApp.header(person);
         assertThat(header.path("alg").asText()).isEqualTo("RS256");
         assertThat(header.path("typ").asText()).isEqualTo("JWT");
         assertThat(header.path("kid").asText()).isNotBlank();

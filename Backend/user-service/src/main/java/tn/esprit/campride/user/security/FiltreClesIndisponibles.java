@@ -24,14 +24,17 @@ public class FiltreClesIndisponibles extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(FiltreClesIndisponibles.class);
 
     private final ReponsesErreurSecurite erreurs;
+    private final RecuperationDesCles recuperation;
 
-    public FiltreClesIndisponibles(ReponsesErreurSecurite erreurs) {
+    public FiltreClesIndisponibles(ReponsesErreurSecurite erreurs, RecuperationDesCles recuperation) {
         this.erreurs = erreurs;
+        this.recuperation = recuperation;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        recuperation.debutDeRequete(); // the token is validated further down the chain
         try {
             chain.doFilter(request, response);
         } catch (AuthenticationServiceException | JwtDecoderInitializationException e) {
@@ -41,6 +44,8 @@ public class FiltreClesIndisponibles extends OncePerRequestFilter {
             // no exception message or trace: they carry Keycloak's internal URL
             log.warn("Signing keys cannot be retrieved: tokens cannot be validated");
             erreurs.indisponible(request, response);
+        } finally {
+            recuperation.finDeRequete();
         }
     }
 

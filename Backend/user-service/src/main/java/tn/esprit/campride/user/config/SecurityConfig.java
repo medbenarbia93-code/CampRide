@@ -21,6 +21,7 @@ import org.springframework.util.StringUtils;
 import tn.esprit.campride.user.security.Autorisations;
 import tn.esprit.campride.user.security.FiltreClesIndisponibles;
 import tn.esprit.campride.user.security.JwtCampRideConverter;
+import tn.esprit.campride.user.security.RecuperationDesCles;
 import tn.esprit.campride.user.security.ReponsesErreurSecurite;
 
 import java.net.URI;
@@ -47,6 +48,7 @@ public class SecurityConfig {
     SecurityFilterChain securityFilterChain(
             HttpSecurity http, ObjectMapper mapper, Autorisations acces,
             OAuth2ResourceServerProperties resourceServer,
+            RecuperationDesCles recuperation,
             @Value("${user.security.frontend-client-id:campride-web}") String frontendClientId,
             @Value("${user.security.driver-verification-client-id:carpooling-user-reader}")
             String verificationClientId) throws Exception {
@@ -82,7 +84,8 @@ public class SecurityConfig {
                                 new JwtCampRideConverter(frontendClientId, verificationClientId)))
                         .authenticationEntryPoint(erreurs)
                         .accessDeniedHandler(erreurs))
-                .addFilterBefore(new FiltreClesIndisponibles(erreurs), BearerTokenAuthenticationFilter.class)
+                .addFilterBefore(new FiltreClesIndisponibles(erreurs, recuperation),
+                        BearerTokenAuthenticationFilter.class)
                 .exceptionHandling(e -> e.authenticationEntryPoint(erreurs).accessDeniedHandler(erreurs));
         return http.build();
     }

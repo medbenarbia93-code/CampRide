@@ -22,7 +22,7 @@
 - **Appelé par** : Carpooling et Camping (GET /api/utilisateurs/{id} : utilisateur actif ?).
 - **Publie** : aucun événement.
 - **Consomme** : aucun événement.
-- **Si un service appelé est indisponible** : Si Keycloak est indisponible, les JWT déjà émis restent valides (clé publique en cache) ; seules les nouvelles connexions échouent. Aucune dépendance sortante vers un autre microservice.
+- **Si un service appelé est indisponible** : Si Keycloak est indisponible, les JWT déjà émis restent acceptés **au plus 15 minutes** après le dernier téléchargement des clés publiques, puis 503 (voir *Pannes de Keycloak et clés de signature*) ; les nouvelles connexions échouent. Aucune dépendance sortante vers un autre microservice.
 
 ## Base de données (Flyway)
 
@@ -206,8 +206,10 @@ Les demandes refusées ; les demandes sans changement (statut déjà en vigueur)
 | `spring.security.oauth2.resourceserver.jwt.audiences` | `USER_JWT_AUDIENCE` | `user-service` |
 | `user.security.frontend-client-id` | `USER_FRONTEND_CLIENT_ID` | `campride-web` |
 | `user.security.driver-verification-client-id` | `USER_DRIVER_VERIFICATION_CLIENT_ID` | `carpooling-user-reader` |
+| `user.security.jwt-connect-timeout` | `USER_JWT_CONNECT_TIMEOUT` | `500ms` |
+| `user.security.jwt-read-timeout` | `USER_JWT_READ_TIMEOUT` | `1s` |
 
-Une valeur vide ou malformée, ou deux clients identiques, empêchent le démarrage.
+Une valeur vide ou malformée, un délai nul ou négatif, ou deux clients identiques, empêchent le démarrage.
 
 Le type d'appelant vient du claim `azp` :
 - **personne** (`campride-web`, `sub` UUID obligatoire) : scopes et rôles de realm CampRide ;
@@ -238,7 +240,41 @@ Corps JSON générique, défis `WWW-Authenticate` de la RFC 6750.
 | propriétaire, suspension, rôle ou type de client | 403 | aucun |
 | clés de signature de Keycloak impossibles à récupérer | 503 | aucun |
 
-Les clés déjà en cache restent utilisées pendant une panne de Keycloak, le temps de leur durée de vie. Ce qui ne peut pas être vérifié (premier appel, cache expiré, clé inconnue) est refusé en 503, jamais accepté ni déclaré invalide.
+### Pannes de Keycloak et clés de signature
+
+Cache des clés : celui des versions installées (Spring Security 6.3.4, Nimbus JOSE+JWT 9.37.3), mesuré et non modifié. Le service ne fixe que les délais réseau du décodeur.
+
+| Situation | Effet |
+|---|---|
+| clés téléchargées depuis moins de 5 min | utilisées sans contacter Keycloak |
+| de 5 à 15 min | rafraîchissement tenté à chaque requête ; en cas d'échec, les clés en cache servent encore (Keycloak muet : environ 1 s de plus par requête) |
+| plus de 15 min, ou aucune clé, ou `kid` inconnu, Keycloak injoignable | 503, jamais accepté ni déclaré invalide ; reprise sans redémarrage |
+| rotation (nouveau `kid`) | un téléchargement ; les anciens jetons restent valides tant que Keycloak publie leur clé |
+| clé retirée de Keycloak | encore acceptée jusqu'au prochain téléchargement (jusqu'à 5 min, 15 min si Keycloak est injoignable) |
+| jeton expiré | accepté 60 s après `exp` (tolérance d'horloge), puis 401 |
+
+#### Délais des appels à Keycloak
+
+Ils concernent **le seul décodeur JWT** (document de découverte et clés), avec `issuer-uri` comme avec `jwk-set-uri` ; aucun autre client HTTP n'est modifié, et aucun appel n'est réessayé.
+
+- Keycloak muet ou injoignable, sans clé utilisable en cache : **503** générique en 1 s environ (mesuré ; 2 s si la découverte répond lentement puis que les clés ne viennent pas), sous le délai de lecture de Carpooling (3 s).
+- Le décodeur télécharge sous verrou. Une requête qui attendait pendant qu'un téléchargement échouait **prend cet échec pour le sien** au lieu de recommencer, sinon la N-ième attendrait N délais. La requête suivante réessaie : la reprise est immédiate, sans redémarrage. Contrepartie : un échec isolé donne 503 à toutes les requêtes qui l'attendaient.
+- Le délai de lecture vaut entre deux octets reçus, pas pour la réponse entière : un Keycloak qui répond au compte-gouttes, ou lentement mais sous le délai à chaque étape, peut dépasser ces durées.
+- Un Keycloak qui répond normalement en plus de 1 s donne des 503 : augmenter alors `USER_JWT_READ_TIMEOUT`, en gardant le total sous le délai des appelants.
+
+**Risque** : chaque `kid` inconnu provoque un téléchargement, sans limitation ; un appelant non authentifié peut ainsi solliciter Keycloak à son rythme (à limiter à la Gateway ou dans le service).
+
+### De quoi dépend une autorisation
+
+| Action | Jeton seul | `user_db` |
+|---|---|---|
+| inscription | personne, email vérifié, noms | pas de profil existant |
+| consulter son profil et ses rôles | propriétaire | — (même suspendu) |
+| modifier son profil | propriétaire | profil `ACTIF` |
+| lire autrui, rôles, statut | rôle `ADMINISTRATEUR` | rôle `ADMINISTRATEUR` **et** profil `ACTIF` |
+| vérification Carpooling | client machine, scope, audience | (la réponse vient de `user_db`) |
+
+`CONDUCTEUR` et `ORGANISATEUR` n'ouvrent aucun droit ici. Carpooling exige les **deux** pour publier : le rôle `CONDUCTEUR` dans le jeton **et** `ACTIF` + `CONDUCTEUR` dans `user_db`. Rétrograder ou suspendre agit ici dès la requête suivante, avec le même jeton.
 
 **À garantir dans le realm** : `campride-web` est un client public sans compte de service ; les deux clients ajoutent `user-service` à `aud`.
 
@@ -322,11 +358,12 @@ Réponse 200 : le profil complet, comme en consultation. 400 : corps absent, inv
 mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 mvn -Pkeycloak-it test  # ajoute les tests avec un vrai Keycloak 25 jetable (Docker requis)
-mvn -Pmysql-it,keycloak-it test
+mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble)
 ```
+Lancer `mvn clean` en changeant de profils.
 
 ### Tests Keycloak (`keycloak-it`)
-`Keycloak*IT` démarre l'application avec son `application.yml` de production face à un Keycloak sur un port dynamique (H2 pour la base). Le realm `src/test/resources/keycloak/campride-test-realm.json` est **réservé aux tests** : mots de passe et secret sont générés à chaque exécution, et il contient des cas négatifs (client `test-other-web`, compte machine avec un rôle administrateur) qu'un realm partagé ne doit pas reprendre.
+`Keycloak*IT` démarre l'application avec son `application.yml` de production face à un Keycloak sur un port dynamique (H2 pour la base). `KeycloakResilienceIT` passe par un relais TCP pour couper ou figer le réseau et chronomètre les réponses (environ 2 min, dont l'expiration d'un jeton). `JwtDecoderHttpConfigTest` vérifie les mêmes délais sans Docker. Le dossier `fullstack` (Keycloak **et** MySQL, migrations Flyway) n'est compilé qu'avec les deux profils. Les tests utilisent un administrateur Keycloak jetable (rotation de clés, durée des jetons) que le service ne reçoit jamais. Le realm `src/test/resources/keycloak/campride-test-realm.json` est **réservé aux tests** : mots de passe et secret sont générés à chaque exécution, et il contient des cas négatifs (client `test-other-web`, compte machine avec un rôle administrateur) qu'un realm partagé ne doit pas reprendre.
 
 À savoir pour le futur realm partagé :
 - chaque access token destiné à ce service doit porter l'audience `user-service` (mapper d'audience, sur `campride-web` et `carpooling-user-reader`) ;

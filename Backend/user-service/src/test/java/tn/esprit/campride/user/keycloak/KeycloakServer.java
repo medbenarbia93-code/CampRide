@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -27,35 +28,40 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 
 /**
- * A disposable Keycloak holding the test-only realm, on a dynamic port and with no administrator account. The user
- * password and the client secret are generated per run and substituted into the realm in memory: they are never
- * written to disk, and neither they nor any token are ever put in a message.
+ * A disposable Keycloak holding the test-only realm, on a dynamic port. The user password, the client secret and the
+ * password of its administrator are generated per run: they are never written to disk, and neither they nor any token
+ * are ever put in a message. The administrator serves the tests alone, to rotate keys and shorten token lifetimes;
+ * the User Service never receives it.
  */
-final class KeycloakServer implements AutoCloseable {
+public final class KeycloakServer implements AutoCloseable {
 
-    static final String WEB = "campride-web";
+    public static final String WEB = "campride-web";
     static final String OTHER_WEB = "test-other-web";
     static final String READER = "carpooling-user-reader";
-    static final String VERIFICATION_SCOPE = "users.driver-verification.read";
+    public static final String VERIFICATION_SCOPE = "users.driver-verification.read";
     private static final String REDIRECT = "http://localhost:4200/callback";
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final AtomicInteger ROTATIONS = new AtomicInteger();
     private static final Pattern LOGIN_FORM = Pattern.compile("<form[^>]*id=\"kc-form-login\"[^>]*action=\"([^\"]+)\"");
 
     private final String userPassword = random();
     private final String readerSecret = random();
+    private final String adminPassword = random();
     private final List<String> issued = new CopyOnWriteArrayList<>();
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(10)).build(); // redirects are never followed
     private final GenericContainer<?> container;
 
-    KeycloakServer() {
+    public KeycloakServer() {
         String realm = read("/keycloak/campride-test-realm.json")
                 .replace("__USER_PASSWORD__", userPassword)
                 .replace("__READER_SECRET__", readerSecret);
         container = new GenericContainer<>("quay.io/keycloak/keycloak:25.0") // the image of docker-compose.yml
                 .withCommand("start-dev", "--import-realm")
                 .withEnv("JAVA_OPTS_APPEND", "-Xmx512m")
+                .withEnv("KEYCLOAK_ADMIN", "admin")
+                .withEnv("KEYCLOAK_ADMIN_PASSWORD", adminPassword)
                 .withCopyToContainer(Transferable.of(realm.getBytes(StandardCharsets.UTF_8), 0644),
                         "/opt/keycloak/data/import/campride-realm.json")
                 .withExposedPorts(8080)
@@ -64,8 +70,16 @@ final class KeycloakServer implements AutoCloseable {
         container.start();
     }
 
-    String issuer() {
+    public String issuer() {
         return issuer(container.getHost());
+    }
+
+    String host() {
+        return container.getHost();
+    }
+
+    int port() {
+        return container.getMappedPort(8080);
     }
 
     /** Keycloak derives the issuer from the request's host: same realm and keys, another {@code iss}. */
@@ -116,8 +130,13 @@ final class KeycloakServer implements AutoCloseable {
                 "redirect_uri", REDIRECT, "code_verifier", verifier))));
     }
 
-    String userToken(String user) {
-        return required(signIn(issuer(), WEB, user, null));
+    public String userToken(String user) {
+        return userToken(issuer(), user);
+    }
+
+    /** Signed in through another address of this server, which then is the token's issuer. */
+    String userToken(String issuer, String user) {
+        return required(signIn(issuer, WEB, user, null));
     }
 
     /** The client-credentials grant as Carpooling sends it (client_secret_basic). */
@@ -132,7 +151,7 @@ final class KeycloakServer implements AutoCloseable {
                 .header("Authorization", "Basic " + basic)));
     }
 
-    String machineToken(String scope) {
+    public String machineToken(String scope) {
         return required(clientCredentials(READER, readerSecret, scope));
     }
 
@@ -149,11 +168,58 @@ final class KeycloakServer implements AutoCloseable {
         return answer.statusCode() == 302 ? parameter(location(answer), "error") : "answered_" + answer.statusCode();
     }
 
+    // --- administration of the disposable server ---
+
+    void setAccessTokenLifespan(int seconds) {
+        admin("PUT", "", Map.of("accessTokenLifespan", seconds));
+    }
+
+    /** A new RSA key of higher priority than any before: tokens are signed with it from now on, old keys remain. */
+    void rotateSigningKey() {
+        admin("POST", "/components", Map.of("name", "rotation-" + random(), "providerId", "rsa-generated",
+                "providerType", "org.keycloak.keys.KeyProvider", "config", Map.of(
+                        "priority", List.of(String.valueOf(200 + ROTATIONS.incrementAndGet())),
+                        "algorithm", List.of("RS256"), "keySize", List.of("2048"))));
+    }
+
+    /** Removes the key with this id: the server no longer publishes it. */
+    void removeSigningKey(String kid) {
+        for (JsonNode key : admin("GET", "/keys", null).path("keys")) {
+            if (kid.equals(key.path("kid").asText())) {
+                admin("DELETE", "/components/" + key.path("providerId").asText(), null);
+                return;
+            }
+        }
+        throw new IllegalStateException("No such signing key");
+    }
+
+    private JsonNode admin(String method, String path, Object body) {
+        String token = required(tokens(send(form(issuer().replace("/realms/campride", "/realms/master")
+                + "/protocol/openid-connect/token", Map.of("grant_type", "password", "client_id", "admin-cli",
+                "username", "admin", "password", adminPassword)))));
+        try {
+            HttpResponse<String> answer = send(HttpRequest.newBuilder(URI.create(
+                            issuer().replace("/realms/campride", "/admin/realms/campride") + path))
+                    .header("Authorization", "Bearer " + token)
+                    .header("Content-Type", "application/json")
+                    .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))));
+            if (answer.statusCode() >= 300) {
+                throw new IllegalStateException("Admin request " + method + " " + path + " answered "
+                        + answer.statusCode());
+            }
+            return JSON.readTree(answer.body());
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Fails, without quoting anything, if a log contains a credential or a token of this run. */
-    void assertNothingLeaked(String log) {
+    public void assertNothingLeaked(String log) {
         List<String> sensitive = new ArrayList<>(issued);
         sensitive.add(userPassword);
         sensitive.add(readerSecret);
+        sensitive.add(adminPassword);
         if (sensitive.stream().anyMatch(log::contains)) {
             throw new AssertionError("A password, secret or token reached the logs");
         }

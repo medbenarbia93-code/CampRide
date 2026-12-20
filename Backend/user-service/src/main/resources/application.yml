@@ -40,6 +40,9 @@ user:
     # Opt-in, one-time initialization of the first administrator; see README.md. Empty = disabled.
     admin-subject: ${USER_BOOTSTRAP_ADMIN_SUBJECT:}
   security:
+    # Time-outs of the JWT decoder's calls to Keycloak (discovery and signing keys); see README.md.
+    jwt-connect-timeout: ${USER_JWT_CONNECT_TIMEOUT:500ms}
+    jwt-read-timeout: ${USER_JWT_READ_TIMEOUT:1s}
     frontend-client-id: ${USER_FRONTEND_CLIENT_ID:campride-web}   # azp of tokens that act for a person
     driver-verification-client-id: ${USER_DRIVER_VERIFICATION_CLIENT_ID:carpooling-user-reader}
   migration:
