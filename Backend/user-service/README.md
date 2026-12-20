@@ -23,4 +23,26 @@
 - **Consomme** : aucun événement.
 - **Si un service appelé est indisponible** : Si Keycloak est indisponible, les JWT déjà émis restent valides (clé publique en cache) ; seules les nouvelles connexions échouent. Aucune dépendance sortante vers un autre microservice.
 
-> État : projet Spring Boot initialisé (pas de logique métier à ce stade).
+## Base de données (Flyway)
+
+Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = les trois tables d'origine de `init.sql`, V2 = codes de rôle manquants). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier une migration déjà appliquée : en ajouter une nouvelle, en précisant moteur et collation de chaque nouvelle table.
+
+- **Base vide** : V1 puis V2.
+- **Base déjà gérée par Flyway** : migrations en attente uniquement.
+- **Base non vide sans historique Flyway** (créée par `infra/mysql/init.sql`, donc **tout nouveau volume Docker**) : refusée par défaut, sans aucune modification.
+
+### Première adoption d'un schéma créé par `init.sql`
+1. Sauvegarder la base (`mysqldump --single-transaction user_db > user_db.sql`) et arrêter tout ce qui y écrit.
+2. Démarrer **une fois** avec `USER_MIGRATION_LEGACY_BASELINE=true`.
+3. Après le démarrage réussi, retirer la variable.
+
+L'adoption est refusée, sans rien écrire, si le schéma diffère de celui d'`init.sql` (tables, colonnes, types, valeurs par défaut, collation, index, clés étrangères, moteur, contraintes, triggers) ou si les données sont illisibles par le service : sujet Keycloak ou identifiant qui n'est pas un UUID canonique en minuscules, valeur d'énumération invalide, identifiant de rôle réservé par V2 déjà pris, attribution de rôle qui référence un utilisateur ou un rôle inexistant. Rien n'est jamais supprimé ni réparé automatiquement.
+
+## Tests
+
+```bash
+mvn test                # H2 uniquement, sans Docker
+mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
+```
+
+> État : couche de persistance en place (entités, repositories, migrations). Pas encore d'API ni de règles de sécurité.
