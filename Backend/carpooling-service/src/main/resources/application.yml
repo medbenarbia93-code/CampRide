@@ -66,10 +66,12 @@ spring:
             scope: ${CARPOOLING_USER_SERVICE_SCOPE:users.driver-verification.read}
         provider:
           user-service:
-            token-uri: ${CARPOOLING_USER_SERVICE_TOKEN_URI:http://localhost:8180/realms/campride/protocol/openid-connect/token}
+            # follows the issuer; override where this service reaches Keycloak by another address (Docker)
+            token-uri: ${CARPOOLING_USER_SERVICE_TOKEN_URI:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token}
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          # the exact iss of the accepted tokens, i.e. Keycloak's public address
+          issuer-uri: ${CARPOOLING_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
           audiences: ${CARPOOLING_JWT_AUDIENCE:carpooling-service}   # required in every token's aud claim
 server:
   port: 8082

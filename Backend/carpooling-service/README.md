@@ -32,11 +32,35 @@ Le service est un *resource server* JWT. Chaque jeton présenté est vérifié :
 
 | Propriété | Variable d'environnement | Défaut | Rôle |
 |---|---|---|---|
+| `spring.security.oauth2.resourceserver.jwt.issuer-uri` | `CARPOOLING_KEYCLOAK_ISSUER_URI` | `http://localhost:8180/realms/campride` | Valeur **exacte** du claim `iss` : l'adresse **publique** de Keycloak. Sert aussi à dériver le point de terminaison des jetons de service |
 | `spring.security.oauth2.resourceserver.jwt.audiences` | `CARPOOLING_JWT_AUDIENCE` | `carpooling-service` | Valeur exigée dans `aud` (le jeton peut en contenir d'autres). Absente ou différente : **401** |
 | `carpooling.security.booking-service-authority` | — | `SCOPE_carpooling.blocages.write` | Autorité exigée pour bloquer des places |
 | `carpooling.security.booking-client-id` | `CARPOOLING_BOOKING_CLIENT_ID` | `booking-service` | Valeur exacte de `azp` exigée pour bloquer des places |
 
 `POST /api/trajets/{id}/blocages` exige **à la fois** le scope **et** `azp` ; sinon **403**. Une audience ou un client vide empêche le démarrage.
+
+### Adresses Keycloak : local, Docker, production
+Deux adresses à ne pas confondre : l'**émetteur** (public, écrit dans les jetons, comparé caractère par caractère) et l'**adresse réseau** par laquelle ce service joint Keycloak (peut être interne).
+
+**Développement local** : aucune variable à définir ; Keycloak sur `http://localhost:8180`, service lancé sur la machine.
+
+**Autre adresse, joignable par le navigateur comme par le service** : une seule variable, le point de terminaison des jetons suit.
+```bash
+CARPOOLING_KEYCLOAK_ISSUER_URI=https://auth.exemple.tn/realms/campride
+```
+
+**Docker** (service en conteneur, `localhost` n'y désigne pas Keycloak) :
+```bash
+CARPOOLING_KEYCLOAK_ISSUER_URI=http://localhost:8180/realms/campride
+SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWKSETURI=http://keycloak:8180/realms/campride/protocol/openid-connect/certs
+CARPOOLING_USER_SERVICE_TOKEN_URI=http://keycloak:8180/realms/campride/protocol/openid-connect/token
+```
+- La deuxième variable (propriété standard de Spring) fait lire les clés de signature à l'adresse interne ; sans elle, le service les cherche à l'adresse publique. L'émetteur reste exigé exactement.
+- Keycloak doit avoir un **nom d'hôte fixe** : `KC_HOSTNAME=http://localhost:8180`. Sans lui, `iss` reprend l'adresse utilisée pour demander le jeton : le jeton de service obtenu par `keycloak:8180` porterait un émetteur interne, que User Service (qui attend l'émetteur public) refuserait. Le `docker-compose.yml` actuel ne le définit pas.
+
+**Production** : émetteur, clés et jetons en **HTTPS** (le secret du compte de service et les jetons circulent sur ces adresses). Le service ne l'impose pas, puisque le développement local est en HTTP.
+
+Au démarrage, une adresse vide ou malformée est refusée, sans que sa valeur soit répétée : URL absolue `http(s)`, sans identifiants ni fragment, hôte sans `_` ; l'émetteur sans `/` final ni paramètres.
 
 ### Configuration Keycloak attendue (à mettre en place dans le realm partagé)
 - **Tous** les clients qui appellent ce service (frontend, Booking) ajoutent `carpooling-service` à `aud` (*audience mapper*, scope client **par défaut**) ; sans cela, tous leurs appels reçoivent 401.
@@ -58,7 +82,7 @@ La vérification du conducteur (`GET /api/utilisateurs/{sub du conducteur}`) est
 |---|---|---|
 | `CARPOOLING_USER_SERVICE_CLIENT_SECRET` | **aucun** | Secret du compte de service. Sans lui : la publication et la modification répondent 503, la recherche et la consultation restent disponibles |
 | `CARPOOLING_USER_SERVICE_CLIENT_ID` | `carpooling-user-reader` | Ne pas définir à vide (le démarrage échouerait) |
-| `CARPOOLING_USER_SERVICE_TOKEN_URI` | `http://localhost:8180/realms/campride/protocol/openid-connect/token` | Point de terminaison des jetons |
+| `CARPOOLING_USER_SERVICE_TOKEN_URI` | `<issuer>/protocol/openid-connect/token` | Point de terminaison des jetons. À définir seulement si ce service joint Keycloak par une autre adresse que l'émetteur ; ne pas définir à vide (le démarrage échouerait) |
 | `CARPOOLING_USER_SERVICE_SCOPE` | `users.driver-verification.read` | Scope demandé |
 
 L'obtention du jeton est bornée par `carpooling.user-service.token.connect-timeout` (1 s) et `read-timeout` (2 s). Jeton impossible à obtenir ou refusé : **503**, aucune écriture (trajet ou outbox), et aucun appel sans authentification. Ne pas activer la journalisation Feign `HEADERS`/`FULL` pour `user-service` : elle écrirait le jeton dans les journaux.

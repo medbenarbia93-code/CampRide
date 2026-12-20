@@ -221,9 +221,8 @@ class KeycloakUserServiceClientIT {
                 registry.add(key, () -> v);
             }
         });
-        registry.add("spring.security.oauth2.resourceserver.jwt.issuer-uri", keycloak::issuer);
-        registry.add("spring.security.oauth2.client.provider.user-service.token-uri",
-                () -> keycloak.issuer() + "/protocol/openid-connect/token");
+        // only the public variable: the token endpoint is the one production derives from it
+        registry.add("CARPOOLING_KEYCLOAK_ISSUER_URI", keycloak::issuer);
         registry.add("spring.security.oauth2.client.registration.user-service.client-secret",
                 () -> keycloak.clientSecret(READER));
         registry.add("spring.cloud.discovery.client.simple.instances.user-service[0].uri", () -> stub.url());
@@ -370,6 +369,12 @@ class KeycloakUserServiceClientIT {
         assertThat(service.getClaimAsString("scope").split(" ")).contains(READ_SCOPE);
         assertThat(service.getSubject()).as("the lookup uses the driver's sub, not the account's")
                 .isNotEqualTo(DRIVER);
+    }
+
+    @Test
+    void theTokenEndpoint_isDerivedFromTheConfiguredIssuer() {
+        assertThat(registrations.findByRegistrationId("user-service").getProviderDetails().getTokenUri())
+                .isEqualTo(keycloak.issuer() + "/protocol/openid-connect/token");
     }
 
     @Test
