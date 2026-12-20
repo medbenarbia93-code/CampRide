@@ -88,14 +88,31 @@ final class KeycloakServer implements AutoCloseable {
         return body.get("access_token").asText();
     }
 
+    /** The error code Keycloak answers when booking-service (with its real secret) tries to log a user in. */
+    String bookingUserLoginError(String user) {
+        return tokenRequest(issuer(), Map.of("grant_type", "password", "client_id", "booking-service",
+                "client_secret", clientSecrets.get("booking-service"), "username", user, "password", userPassword),
+                null).path("error").asText("none");
+    }
+
+    /** Same for starting the device flow. */
+    String bookingDeviceFlowError() {
+        return post(issuer() + "/protocol/openid-connect/auth/device", Map.of("client_id", "booking-service",
+                "client_secret", clientSecrets.get("booking-service")), null).path("error").asText("none");
+    }
+
     private JsonNode tokenRequest(String issuer, Map<String, String> form, String scope) {
+        return post(issuer + "/protocol/openid-connect/token", form, scope);
+    }
+
+    private JsonNode post(String url, Map<String, String> form, String scope) {
         String encoded = form.entrySet().stream()
                 .map(e -> e.getKey() + "=" + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
                 .collect(Collectors.joining("&"));
         if (scope != null) {
             encoded += "&scope=" + URLEncoder.encode(scope, StandardCharsets.UTF_8);
         }
-        HttpRequest request = HttpRequest.newBuilder(URI.create(issuer + "/protocol/openid-connect/token"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(encoded))

@@ -17,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -41,6 +42,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -55,8 +57,7 @@ import static tn.esprit.campride.carpooling.keycloak.KeycloakServer.WRITE_SCOPE;
 
 /**
  * Real Keycloak tokens against the production filter chain, JWT decoder and converters, over real HTTP. Only User
- * Service is stubbed. Tests named {@code GAP_*} pin behaviour that is ACCEPTED TODAY BUT SHOULD BE REFUSED: a green
- * run does not mean those requirements are met.
+ * Service is stubbed. Refusals are checked against the database: nothing may move.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:keycloak_it;MODE=MySQL;DB_CLOSE_DELAY=-1",
@@ -67,6 +68,7 @@ class KeycloakSecurityIT {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String USER_ID = "00000000-0000-4000-8000-%012d";
     private static final List<String> REPORT = new ArrayList<>();
+    private static final String AUDIENCES = "spring.security.oauth2.resourceserver.jwt.audiences";
 
     private static KeycloakServer keycloak;
     /** Minted first, checked last: it must be older than the decoder's 60 s clock skew. */
@@ -77,13 +79,16 @@ class KeycloakSecurityIT {
         // the security settings of the production application.yml (the test one shadows it), except the issuer
         var yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new FileSystemResource("src/main/resources/application.yml"));
-        yaml.getObject().forEach((k, v) -> {
+        Properties production = yaml.getObject();
+        production.forEach((k, v) -> {
             String key = k.toString();
             if (key.startsWith("spring.security.") || key.startsWith("carpooling.security.")) {
                 registry.add(key, () -> v);
             }
         });
         registry.add("spring.security.oauth2.resourceserver.jwt.issuer-uri", keycloak::issuer);
+        // never fall back to the test application.yml: without it in production, startup must fail here
+        registry.add(AUDIENCES, () -> production.getProperty(AUDIENCES, ""));
     }
 
     @BeforeAll // runs before the application context is loaded, hence before properties()
@@ -103,6 +108,7 @@ class KeycloakSecurityIT {
 
     @MockBean UserServiceClient userService;
     @Autowired JwtDecoder decoder; // the production one, built from the issuer
+    @Autowired JdbcTemplate jdbc;
     @LocalServerPort int port;
 
     private final HttpClient http = HttpClient.newHttpClient();
@@ -236,11 +242,27 @@ class KeycloakSecurityIT {
         REPORT.add(id + " | " + outcome);
     }
 
-    /** Pins an authorization gap. When it is closed this fails: then assert {@code required} instead. */
-    private static void gap(String what, Response r, int acceptedToday, int required) {
-        assertThat(r.status()).as("GAP %s: accepted today with %d, required %d; if this changed, assert the "
-                + "required status", what, acceptedToday, required).isEqualTo(acceptedToday);
-        record("GAP " + what, "accepted " + acceptedToday + ", should be " + required);
+    private List<Object> databaseState() {
+        List<Object> state = new ArrayList<>();
+        for (String table : List.of("vehicule", "trajet", "etape", "blocage_places", "outbox_event",
+                "evenement_traite")) {
+            state.add(jdbc.queryForList("select * from " + table + " order by id"));
+        }
+        return state;
+    }
+
+    /** Refused with the JSON error body, and nothing in the database moves. */
+    private void assertRefused(int status, String what, String method, String path, String token, String body) {
+        List<Object> before = databaseState();
+        Response r = call(method, path, token, body);
+        assertThat(r.status()).as(what).isEqualTo(status);
+        assertThat(r.body().get("status").asInt()).isEqualTo(status);
+        assertThat(r.body().get("path").asText()).isEqualTo(path);
+        assertThat(r.body().get("message").asText()).isNotBlank();
+        if (status == 401) {
+            assertThat(r.challenge()).isEqualTo("Bearer");
+        }
+        assertThat(databaseState()).as("database after refusing " + what).isEqualTo(before);
     }
 
     // ------------------------------------------------------------------ claims
@@ -256,7 +278,7 @@ class KeycloakSecurityIT {
         assertThat(c.get("exp").asLong()).isGreaterThan(Instant.now().getEpochSecond());
         assertThat(realmRoles(token)).contains("MEMBRE", "CONDUCTEUR");
 
-        String booking = keycloak.serviceToken("booking-service", WRITE_SCOPE);
+        String booking = keycloak.serviceToken("booking-service", WRITE_SCOPE + " carpooling-audience");
         assertThat(claims(booking).get("azp").asText()).isEqualTo("booking-service");
         assertThat(strings(claims(booking).get("aud"))).containsExactly("carpooling-service");
         assertThat(scopes(booking)).contains(WRITE_SCOPE);
@@ -281,16 +303,15 @@ class KeycloakSecurityIT {
 
     @Test
     void protectedEndpoints_refuseAnonymousCalls() {
-        String id = UUID.randomUUID().toString();
+        String id = trip();
         List<String[]> requests = List.of(
                 new String[] {"POST", "/api/vehicules"}, new String[] {"POST", "/api/trajets"},
                 new String[] {"PATCH", "/api/trajets/" + id}, new String[] {"DELETE", "/api/trajets/" + id},
                 new String[] {"GET", "/api/utilisateurs/" + id + "/vehicules"},
                 new String[] {"POST", "/api/trajets/" + id + "/blocages"});
         for (String[] q : requests) {
-            Response r = call(q[0], q[1], null, q[0].equals("GET") || q[0].equals("DELETE") ? null : "{}");
-            assertThat(r.status()).as(q[0] + " " + q[1]).isEqualTo(401);
-            assertThat(r.challenge()).isEqualTo("Bearer");
+            assertRefused(401, q[0] + " " + q[1], q[0], q[1], null,
+                    q[0].equals("GET") || q[0].equals("DELETE") ? null : "{}");
         }
         record("2. six protected endpoints without a token", "401");
     }
@@ -352,11 +373,10 @@ class KeycloakSecurityIT {
         String id = trip();
         for (String name : List.of("membre", "organisateur", "administrateur")) {
             String token = keycloak.userToken("campride-web", name, null);
-            assertThat(call("POST", "/api/vehicules", token, vehicleBody()).status()).as(name).isEqualTo(403);
-            assertThat(call("POST", "/api/trajets", token, tripBody(UUID.randomUUID().toString())).status())
-                    .as(name).isEqualTo(403);
-            assertThat(call("PATCH", "/api/trajets/" + id, token, "{\"prixParPlace\":1}").status()).isEqualTo(403);
-            assertThat(call("DELETE", "/api/trajets/" + id, token, null).status()).isEqualTo(403);
+            assertRefused(403, name, "POST", "/api/vehicules", token, vehicleBody());
+            assertRefused(403, name, "POST", "/api/trajets", token, tripBody(UUID.randomUUID().toString()));
+            assertRefused(403, name, "PATCH", "/api/trajets/" + id, token, "{\"prixParPlace\":1}");
+            assertRefused(403, name, "DELETE", "/api/trajets/" + id, token, null);
         }
         assertThat(call("GET", "/api/trajets/" + id, null, null).body().get("statut").asText()).isEqualTo("PUBLIE");
         record("5. MEMBRE, ORGANISATEUR, ADMINISTRATEUR on driver endpoints", "403, trip unchanged");
@@ -386,7 +406,7 @@ class KeycloakSecurityIT {
         assertThat(strings(claims(clientRole).path("resource_access").path("carpooling-service").path("roles")))
                 .containsExactly("CONDUCTEUR");
         assertThat(realmRoles(clientRole)).doesNotContain("CONDUCTEUR");
-        assertThat(call("POST", "/api/vehicules", clientRole, vehicleBody()).status()).isEqualTo(403);
+        assertRefused(403, "client role only", "POST", "/api/vehicules", clientRole, vehicleBody());
         record("13. realm_access.roles vs client role CONDUCTEUR", "only realm roles grant; other Keycloak roles "
                 + "are not mapped");
     }
@@ -419,9 +439,9 @@ class KeycloakSecurityIT {
         String id = call("POST", "/api/trajets", owner, tripBody(vehicle)).body().get("id").asText();
         String other = keycloak.userToken("campride-web", "conducteur2", null);
 
-        assertThat(call("PATCH", "/api/trajets/" + id, other, "{\"prixParPlace\":1}").status()).isEqualTo(403);
-        assertThat(call("DELETE", "/api/trajets/" + id, other, null).status()).isEqualTo(403);
-        assertThat(call("POST", "/api/trajets", other, tripBody(vehicle)).status()).isEqualTo(403);
+        assertRefused(403, "update", "PATCH", "/api/trajets/" + id, other, "{\"prixParPlace\":1}");
+        assertRefused(403, "cancel", "DELETE", "/api/trajets/" + id, other, null);
+        assertRefused(403, "publish with the owner's vehicle", "POST", "/api/trajets", other, tripBody(vehicle));
         assertThat(call("GET", "/api/trajets/" + id, null, null).body().get("statut").asText()).isEqualTo("PUBLIE");
         record("7. another CONDUCTEUR: update, cancel, publish with the owner's vehicle", "403");
     }
@@ -449,56 +469,129 @@ class KeycloakSecurityIT {
     @Test
     void aTokenWithoutSubject_cannotActAsAUser() {
         String token = keycloak.userToken("no-basic-web", "conducteur", null);
-        assertThat(call("POST", "/api/vehicules", token, vehicleBody()).status()).isEqualTo(401);
+        List<Object> before = databaseState();
+        // refused after the filter chain (AuthenticatedUser): JSON 401, without a Bearer challenge
+        Response r = call("POST", "/api/vehicules", token, vehicleBody());
+        assertThat(r.status()).isEqualTo(401);
+        assertThat(r.body().get("status").asInt()).isEqualTo(401);
+        assertThat(databaseState()).isEqualTo(before);
         record("14b. CONDUCTEUR token without sub (no basic scope)", "401");
     }
 
-    // ------------------------------------------------------------------ 9-12. service authorization
+    // ------------------------------------------------------------------ 9-12. service authorization and audience
+
+    private static final String AUDIENCE = "carpooling-audience";
+    private static final String BOOKING = WRITE_SCOPE + " " + AUDIENCE;
+
+    private static String bookingToken() {
+        return keycloak.serviceToken("booking-service", BOOKING);
+    }
+
+    private static String holdPath(String tripId) {
+        return "/api/trajets/" + tripId + "/blocages";
+    }
 
     @Test
-    void theBookingServiceAccount_needsTheScope() {
+    void theBookingClient_withScopeAndAudience_blocksSeats() {
         String id = trip();
-        assertThat(hold(keycloak.serviceToken("booking-service", WRITE_SCOPE), id).status()).isEqualTo(201);
-        assertThat(hold(keycloak.serviceToken("booking-service", null), id).status()).isEqualTo(403);
+        String token = bookingToken();
+        assertThat(claims(token).get("azp").asText()).isEqualTo("booking-service");
+        assertThat(strings(claims(token).get("aud"))).containsExactly("carpooling-service");
+        assertThat(scopes(token)).contains(WRITE_SCOPE);
+
+        assertThat(hold(token, id).status()).isEqualTo(201);
+
+        assertThat(call("GET", "/api/trajets/" + id, null, null).body().get("placesDisponibles").asInt()).isEqualTo(3);
+        record("9. booking-service, scope and audience", "201, one seat taken");
+    }
+
+    @Test
+    void theBookingClient_stillNeedsTheScope_andUsersCannotGetIt() {
+        String id = trip();
+        String noScope = keycloak.serviceToken("booking-service", AUDIENCE);
+        assertThat(claims(noScope).get("azp").asText()).isEqualTo("booking-service");
+        assertThat(scopes(noScope)).doesNotContain(WRITE_SCOPE);
+        assertRefused(403, "booking-service without the scope", "POST", holdPath(id), noScope, holdBody());
         for (String name : List.of("conducteur", "membre", "administrateur")) {
-            assertThat(hold(keycloak.userToken("campride-web", name, null), id).status()).as(name).isEqualTo(403);
+            assertRefused(403, name, "POST", holdPath(id), keycloak.userToken("campride-web", name, null), holdBody());
         }
         assertThatThrownBy(() -> keycloak.userToken("campride-web", "membre", WRITE_SCOPE))
                 .isInstanceOf(KeycloakServer.TokenRefused.class).hasMessage("invalid_scope");
-        record("9. booking-service with the scope", "201");
-        record("10. booking-service without it, end users; web client asking for it", "403; invalid_scope");
+        record("10. booking-service without the scope, end users", "403; web client asking for it: invalid_scope");
     }
 
     @Test
-    void GAP_anyClientOrUserHoldingTheScope_canBlockSeats() {
+    void anotherClient_cannotBlockSeats_evenWithTheScopeAndAudience() {
         String id = trip();
-        String otherService = keycloak.serviceToken("other-service", WRITE_SCOPE + " carpooling-audience");
-        assertThat(claims(otherService).get("azp").asText()).isEqualTo("other-service");
-        gap("11. different client, same scope and audience", hold(otherService, id), 201, 403);
-
-        String endUser = keycloak.userToken("other-web", "membre", WRITE_SCOPE);
-        assertThat(claims(endUser).get("sub").asText()).isEqualTo(user(1));
-        gap("11b. end user (MEMBRE) token carrying the scope", hold(endUser, id), 201, 403);
+        for (String token : List.of(keycloak.serviceToken("other-service", BOOKING),
+                keycloak.userToken("other-web", "membre", BOOKING),
+                keycloak.userToken("other-web", "conducteur", BOOKING))) {
+            // right scope, right audience: only the client differs
+            assertThat(scopes(token)).contains(WRITE_SCOPE);
+            assertThat(strings(claims(token).get("aud"))).containsExactly("carpooling-service");
+            assertThat(claims(token).get("azp").asText()).isNotEqualTo("booking-service");
+            assertRefused(403, claims(token).get("azp").asText(), "POST", holdPath(id), token, holdBody());
+        }
+        record("11. other service / MEMBRE / CONDUCTEUR token with scope and audience", "403, database unchanged");
     }
 
     @Test
-    void GAP_theAudienceIsNeverChecked() {
+    void aSeatHold_withoutTheRightAudience_isUnauthenticated() {
         String id = trip();
-        String missing = keycloak.serviceToken("other-service", WRITE_SCOPE);
+        String missing = keycloak.serviceToken("booking-service", WRITE_SCOPE);
+        String wrong = keycloak.serviceToken("booking-service", WRITE_SCOPE + " other-audience");
         assertThat(claims(missing).has("aud")).isFalse();
-        gap("12a. seat hold, no audience", hold(missing, id), 201, 401);
-
-        String wrong = keycloak.serviceToken("other-service", WRITE_SCOPE + " other-audience");
         assertThat(strings(claims(wrong).get("aud"))).containsExactly("payment-service");
-        gap("12b. seat hold, audience of another service", hold(wrong, id), 201, 401);
+        for (String token : List.of(missing, wrong)) {
+            // right client, right scope: only the audience is wrong
+            assertThat(claims(token).get("azp").asText()).isEqualTo("booking-service");
+            assertThat(scopes(token)).contains(WRITE_SCOPE);
+            assertRefused(401, "audience", "POST", holdPath(id), token, holdBody());
+            assertThatThrownBy(() -> decoder.decode(token)).isInstanceOf(JwtException.class)
+                    .hasMessageContaining("aud claim");
+        }
+        record("12a. booking-service with scope, audience missing / another service", "401, database unchanged");
+    }
 
-        String userMissing = keycloak.userToken("other-web", "conducteur", null);
-        assertThat(claims(userMissing).has("aud")).isFalse();
-        gap("12c. driver endpoint, no audience", call("POST", "/api/vehicules", userMissing, vehicleBody()), 201, 401);
+    @Test
+    void userEndpoints_withoutTheRightAudience_areUnauthenticated() {
+        String id = trip();
+        String missing = keycloak.userToken("other-web", "conducteur", null);
+        String wrong = keycloak.userToken("other-web", "conducteur", "other-audience");
+        assertThat(claims(missing).has("aud")).isFalse();
+        assertThat(strings(claims(wrong).get("aud"))).containsExactly("payment-service");
+        for (String token : List.of(missing, wrong)) {
+            assertThat(realmRoles(token)).contains("CONDUCTEUR");
+            assertRefused(401, "audience", "POST", "/api/vehicules", token, vehicleBody());
+            assertRefused(401, "audience", "PATCH", "/api/trajets/" + id, token, "{\"prixParPlace\":1}");
+            assertRefused(401, "audience", "DELETE", "/api/trajets/" + id, token, null);
+            assertUnauthenticated(token, "aud claim"); // the public search too
+        }
+        record("12b. CONDUCTEUR token, audience missing / another service", "401, also on the public search");
+    }
 
-        String userWrong = keycloak.userToken("other-web", "conducteur", "other-audience");
-        assertThat(strings(claims(userWrong).get("aud"))).containsExactly("payment-service");
-        gap("12d. driver endpoint, audience of another service",
-                call("POST", "/api/vehicules", userWrong, vehicleBody()), 201, 401);
+    @Test
+    void severalAudiences_areAccepted_whenCarpoolingIsOneOfThem() {
+        String id = trip();
+        String booking = keycloak.serviceToken("booking-service", BOOKING + " other-audience");
+        assertThat(strings(claims(booking).get("aud")))
+                .containsExactlyInAnyOrder("carpooling-service", "payment-service");
+        assertThat(hold(booking, id).status()).isEqualTo(201);
+
+        String driver = keycloak.userToken("other-web", "conducteur", AUDIENCE + " other-audience");
+        assertThat(strings(claims(driver).get("aud"))).hasSize(2);
+        assertThat(call("POST", "/api/vehicules", driver, vehicleBody()).status()).isEqualTo(201);
+
+        // a second audience does not help the wrong client
+        assertRefused(403, "other client", "POST", holdPath(id),
+                keycloak.serviceToken("other-service", BOOKING + " other-audience"), holdBody());
+        record("12c. two audiences including carpooling-service", "accepted; client check unaffected");
+    }
+
+    @Test
+    void theBookingClient_cannotAuthenticateUsers() {
+        assertThat(keycloak.bookingUserLoginError("conducteur")).isEqualTo("unauthorized_client");
+        assertThat(keycloak.bookingDeviceFlowError()).isEqualTo("unauthorized_client");
+        record("booking-service: password grant and device flow", "refused by Keycloak");
     }
 }

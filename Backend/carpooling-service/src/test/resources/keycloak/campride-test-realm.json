@@ -156,13 +156,19 @@
       "serviceAccountsEnabled": true,
       "defaultClientScopes": [
         "basic",
-        "roles",
-        "carpooling-audience"
+        "roles"
       ],
       "optionalClientScopes": [
-        "carpooling.blocages.write"
+        "carpooling.blocages.write",
+        "carpooling-audience",
+        "other-audience"
       ],
-      "secret": "__BOOKING_SECRET__"
+      "secret": "__BOOKING_SECRET__",
+      "implicitFlowEnabled": false,
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false"
+      }
     },
     {
       "clientId": "other-service",
@@ -199,7 +205,8 @@
       ],
       "optionalClientScopes": [
         "carpooling.blocages.write",
-        "other-audience"
+        "other-audience",
+        "carpooling-audience"
       ]
     },
     {

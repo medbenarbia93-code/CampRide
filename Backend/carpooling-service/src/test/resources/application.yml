@@ -22,6 +22,11 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create-drop
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          audiences: carpooling-service
   rabbitmq:
     listener:
       simple:

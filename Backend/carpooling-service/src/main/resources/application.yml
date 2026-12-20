@@ -53,6 +53,7 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: http://localhost:8180/realms/campride
+          audiences: ${CARPOOLING_JWT_AUDIENCE:carpooling-service}   # required in every token's aud claim
 server:
   port: 8082
 eureka:
@@ -82,6 +83,7 @@ carpooling:
     # Provisional: Booking Service's client-credentials token must carry the Keycloak scope
     # "carpooling.blocages.write" (granted authority SCOPE_carpooling.blocages.write).
     booking-service-authority: SCOPE_carpooling.blocages.write
+    booking-client-id: ${CARPOOLING_BOOKING_CLIENT_ID:booking-service}   # exact azp allowed to block seats
   blocages:
     expiration:
       enabled: true

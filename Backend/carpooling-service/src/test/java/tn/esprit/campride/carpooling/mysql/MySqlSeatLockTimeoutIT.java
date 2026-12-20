@@ -79,7 +79,8 @@ class MySqlSeatLockTimeoutIT {
 
     private static MvcResult postBlocage(MockMvc mvc, UUID trajetId, UUID reservation) throws Exception {
         return mvc.perform(MockMvcRequestBuilders.post("/api/trajets/{id}/blocages", trajetId)
-                .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_carpooling.blocages.write")))
+                .with(jwt().jwt(j -> j.claim("azp", "booking-service"))
+                        .authorities(new SimpleGrantedAuthority("SCOPE_carpooling.blocages.write")))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reservationId\":\"" + reservation + "\",\"nombrePlaces\":1}")).andReturn();
     }

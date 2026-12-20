@@ -25,6 +25,30 @@
 - **Consomme** : ReservationConfirmed (confirme le blocage), ReservationCancelled (libère les places).
 - **Si un service appelé est indisponible** : Si User Service est indisponible, la publication d'un trajet répond 503 (circuit breaker) ; la recherche et la consultation restent disponibles car elles ne dépendent d'aucun autre service.
 
+## Sécurité (jetons Keycloak)
+
+Le service est un *resource server* JWT. Chaque jeton présenté est vérifié : signature, émetteur (`issuer-uri`), dates (tolérance d'horloge de 60 s) et **audience**. La recherche et la consultation des trajets restent accessibles **sans** jeton, mais un jeton invalide (expiré, mauvaise audience…) y est aussi refusé en **401**.
+
+| Propriété | Variable d'environnement | Défaut | Rôle |
+|---|---|---|---|
+| `spring.security.oauth2.resourceserver.jwt.audiences` | `CARPOOLING_JWT_AUDIENCE` | `carpooling-service` | Valeur exigée dans `aud` (le jeton peut en contenir d'autres). Absente ou différente : **401** |
+| `carpooling.security.booking-service-authority` | — | `SCOPE_carpooling.blocages.write` | Autorité exigée pour bloquer des places |
+| `carpooling.security.booking-client-id` | `CARPOOLING_BOOKING_CLIENT_ID` | `booking-service` | Valeur exacte de `azp` exigée pour bloquer des places |
+
+`POST /api/trajets/{id}/blocages` exige **à la fois** le scope **et** `azp` ; sinon **403**. Une audience ou un client vide empêche le démarrage.
+
+### Configuration Keycloak attendue (à mettre en place dans le realm partagé)
+- **Tous** les clients qui appellent ce service (frontend, Booking) ajoutent `carpooling-service` à `aud` (*audience mapper*, scope client **par défaut**) ; sans cela, tous leurs appels reçoivent 401.
+- Client `booking-service` : confidentiel, **comptes de service uniquement** (*standard flow*, *direct access grants*, *implicit flow* et *device flow* désactivés).
+- Scope `carpooling.blocages.write` (inclus dans le claim `scope`) attribué **à ce seul client**.
+- Le scope `basic` (claim `sub`) sur tous les clients utilisateurs ; rôles de realm en majuscules (`CONDUCTEUR`…).
+
+Tests avec un Keycloak réel jetable (Docker, realm réservé aux tests dans `src/test/resources/keycloak`) :
+
+```bash
+mvn -Pkeycloak-it test
+```
+
 ## Migrations de base de données (Flyway)
 
 Flyway gère le schéma de `carpooling_db` (`src/main/resources/db/migration`, V1 = tables d'origine de `init.sql`, V2 = schéma complet). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier V1/V2 une fois appliquées : ajouter une migration V3.

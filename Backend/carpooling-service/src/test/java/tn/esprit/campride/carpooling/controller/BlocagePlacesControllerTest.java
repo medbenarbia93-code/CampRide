@@ -49,7 +49,11 @@ class BlocagePlacesControllerTest {
     private final UUID reservationId = UUID.randomUUID();
 
     private RequestPostProcessor booking() {
-        return jwt().authorities(new SimpleGrantedAuthority("SCOPE_carpooling.blocages.write"));
+        return fromBookingClient("SCOPE_carpooling.blocages.write");
+    }
+
+    private static RequestPostProcessor fromBookingClient(String authority) {
+        return jwt().jwt(j -> j.claim("azp", "booking-service")).authorities(new SimpleGrantedAuthority(authority));
     }
 
     private String body(Object places) {
@@ -176,7 +180,7 @@ class BlocagePlacesControllerTest {
         for (String authority : new String[]{"ROLE_CONDUCTEUR", "ROLE_MEMBRE", "ROLE_ADMINISTRATEUR",
                 "SCOPE_openid", "SCOPE_carpooling.blocages.read"}) {
             mvc.perform(post("/api/trajets/{id}/blocages", trajetId)
-                            .with(jwt().authorities(new SimpleGrantedAuthority(authority)))
+                            .with(fromBookingClient(authority)) // right client: only the authority is wrong
                             .contentType(MediaType.APPLICATION_JSON).content(body(1)))
                     .andExpect(status().isForbidden()).andExpect(jsonPath("$.status").value(403));
         }
@@ -186,12 +190,37 @@ class BlocagePlacesControllerTest {
     }
 
     @Test
+    void theScopeAlone_isNotEnough_theTokenMustBeIssuedToTheBookingClient() throws Exception {
+        Object[] wrong = {null, "", "other-service", "Booking-Service", "booking-service ", "booking-service-2",
+                42, true, java.util.List.of("booking-service"), java.util.Map.of("id", "booking-service")};
+        for (Object azp : wrong) {
+            var token = jwt().jwt(j -> j.claims(claims -> claims.put("azp", azp)))
+                    .authorities(new SimpleGrantedAuthority("SCOPE_carpooling.blocages.write"));
+            assertForbidden(token, "azp=" + azp);
+        }
+        // no azp claim at all
+        assertForbidden(jwt().authorities(new SimpleGrantedAuthority("SCOPE_carpooling.blocages.write")), "no azp");
+        verifyNoInteractions(service);
+    }
+
+    private void assertForbidden(RequestPostProcessor token, String what) throws Exception {
+        String path = "/api/trajets/" + trajetId + "/blocages";
+        var response = mvc.perform(post("/api/trajets/{id}/blocages", trajetId).with(token)
+                        .contentType(MediaType.APPLICATION_JSON).content(body(1)))
+                .andReturn().getResponse();
+        org.assertj.core.api.Assertions.assertThat(response.getStatus()).as(what).isEqualTo(403);
+        org.assertj.core.api.Assertions.assertThat(response.getContentAsString()).as(what)
+                .contains("\"status\":403", "\"message\":\"Acces refuse\"", "\"path\":\"" + path + "\"");
+    }
+
+    @Test
     void realTokenScopeIsConvertedToTheRequiredAuthority() throws Exception {
         when(service.bloquerPlaces(any(), any())).thenReturn(resultat(true));
         Jwt service_token = Jwt.withTokenValue("svc").header("alg", "RS256").subject("booking-service")
-                .claim("scope", "carpooling.blocages.write")
+                .claim("scope", "carpooling.blocages.write").claim("azp", "booking-service")
                 .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build();
         Jwt user_token = Jwt.withTokenValue("usr").header("alg", "RS256").subject(UUID.randomUUID().toString())
+                .claim("azp", "booking-service")
                 .claim("scope", "openid profile").claim("realm_access", java.util.Map.of("roles", java.util.List.of("CONDUCTEUR")))
                 .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build();
         when(jwtDecoder.decode("svc")).thenReturn(service_token);
