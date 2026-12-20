@@ -38,7 +38,7 @@ public final class MySqlSupport {
             .normalize();
     private static final AtomicInteger DATABASES = new AtomicInteger();
 
-    static final MySQLContainer<?> MYSQL;
+    public static final MySQLContainer<?> MYSQL;
 
     static {
         if (!Files.isRegularFile(INIT_SQL)) {
@@ -74,6 +74,14 @@ public final class MySqlSupport {
         return name;
     }
 
+    /** An empty database of exactly this name, replacing any: only ever in this disposable container. */
+    public static String recreate(String name) {
+        JdbcTemplate server = jdbc("user_db");
+        server.execute("DROP DATABASE IF EXISTS `" + name + "`");
+        server.execute("CREATE DATABASE `" + name + "`");
+        return name;
+    }
+
     /** A database holding exactly what the user_db section of the shared init.sql creates. */
     static String legacyDatabase() {
         String name = "it_" + DATABASES.incrementAndGet();
@@ -96,7 +104,7 @@ public final class MySqlSupport {
         }
     }
 
-    static void execute(String database, String script) {
+    public static void execute(String database, String script) {
         try (Connection c = dataSource(database).getConnection()) {
             ScriptUtils.executeSqlScript(c, new ByteArrayResource(script.getBytes(StandardCharsets.UTF_8)));
         } catch (SQLException e) {
@@ -135,7 +143,7 @@ public final class MySqlSupport {
     }
 
     /** Flyway configured like application.yml, for the tests that drive the migration strategy directly. */
-    static Flyway flyway(String database) {
+    public static Flyway flyway(String database) {
         return Flyway.configure()
                 .dataSource(url(database), MYSQL.getUsername(), MYSQL.getPassword())
                 .locations("classpath:db/migration")

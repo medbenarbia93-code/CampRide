@@ -9,6 +9,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -37,7 +39,7 @@ public final class KeycloakServer implements AutoCloseable {
 
     public static final String WEB = "campride-web";
     static final String OTHER_WEB = "test-other-web";
-    static final String READER = "carpooling-user-reader";
+    public static final String READER = "carpooling-user-reader";
     public static final String VERIFICATION_SCOPE = "users.driver-verification.read";
     private static final String REDIRECT = "http://localhost:4200/callback";
 
@@ -45,58 +47,98 @@ public final class KeycloakServer implements AutoCloseable {
     private static final AtomicInteger ROTATIONS = new AtomicInteger();
     private static final Pattern LOGIN_FORM = Pattern.compile("<form[^>]*id=\"kc-form-login\"[^>]*action=\"([^\"]+)\"");
 
-    private final String userPassword = random();
-    private final String readerSecret = random();
-    private final String adminPassword = random();
+    private final String userPassword;
+    private final String readerSecret;
+    private final String adminPassword;
+    private final int containerPort;
     private final List<String> issued = new CopyOnWriteArrayList<>();
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(10)).build(); // redirects are never followed
     private final GenericContainer<?> container;
 
+    /** The test-only realm, with credentials generated for this run. */
     public KeycloakServer() {
-        String realm = read("/keycloak/campride-test-realm.json")
-                .replace("__USER_PASSWORD__", userPassword)
-                .replace("__READER_SECRET__", readerSecret);
-        container = new GenericContainer<>("quay.io/keycloak/keycloak:25.0") // the image of docker-compose.yml
+        this(random(), random(), random());
+    }
+
+    private KeycloakServer(String userPassword, String readerSecret, String adminPassword) {
+        this(read("/keycloak/campride-test-realm.json").replace("__USER_PASSWORD__", userPassword)
+                .replace("__READER_SECRET__", readerSecret), userPassword, readerSecret, adminPassword, 8080,
+                Map.of());
+    }
+
+    /**
+     * The development realm exactly as dev/DevEnvironment.java generated it in {@code generated}, started the way
+     * the README starts it: on port 8180 like the shared Compose file, with the generated administrator, and with
+     * {@code hostname} as KC_HOSTNAME when given.
+     */
+    public static KeycloakServer development(Path generated, String hostname) throws IOException {
+        Map<String, String> credentials = new LinkedHashMap<>();
+        for (String file : List.of("credentials.env", "keycloak-admin.env")) {
+            for (String line : Files.readAllLines(generated.resolve(file))) {
+                if (!line.startsWith("#") && line.contains("=")) {
+                    credentials.put(line.substring(0, line.indexOf('=')), line.substring(line.indexOf('=') + 1));
+                }
+            }
+        }
+        Map<String, String> env = new LinkedHashMap<>();
+        if (hostname != null) {
+            env.put("KC_HOSTNAME", hostname);
+        }
+        return new KeycloakServer(Files.readString(generated.resolve("campride-dev-realm.json")),
+                credentials.get("DEV_USER_PASSWORD"), credentials.get("DEV_READER_SECRET"),
+                credentials.get("KEYCLOAK_ADMIN_PASSWORD"), 8180, env);
+    }
+
+    private KeycloakServer(String realm, String userPassword, String readerSecret, String adminPassword,
+                           int containerPort, Map<String, String> env) {
+        this.userPassword = userPassword;
+        this.readerSecret = readerSecret;
+        this.adminPassword = adminPassword;
+        this.containerPort = containerPort;
+        GenericContainer<?> keycloak = new GenericContainer<>("quay.io/keycloak/keycloak:25.0") // as docker-compose.yml
                 .withCommand("start-dev", "--import-realm")
                 .withEnv("JAVA_OPTS_APPEND", "-Xmx512m")
                 .withEnv("KEYCLOAK_ADMIN", "admin")
                 .withEnv("KEYCLOAK_ADMIN_PASSWORD", adminPassword)
+                .withEnv("KC_HTTP_PORT", String.valueOf(containerPort))
+                .withEnv(env)
                 .withCopyToContainer(Transferable.of(realm.getBytes(StandardCharsets.UTF_8), 0644),
                         "/opt/keycloak/data/import/campride-realm.json")
-                .withExposedPorts(8080)
-                .waitingFor(Wait.forHttp("/realms/campride/.well-known/openid-configuration").forPort(8080)
+                .withExposedPorts(containerPort)
+                .waitingFor(Wait.forHttp("/realms/campride/.well-known/openid-configuration").forPort(containerPort)
                         .withStartupTimeout(Duration.ofMinutes(4)));
-        container.start();
+        keycloak.start();
+        container = keycloak;
     }
 
     public String issuer() {
         return issuer(container.getHost());
     }
 
-    String host() {
+    public String host() {
         return container.getHost();
     }
 
-    int port() {
-        return container.getMappedPort(8080);
+    public int port() {
+        return container.getMappedPort(containerPort);
     }
 
     /** Keycloak derives the issuer from the request's host: same realm and keys, another {@code iss}. */
-    String alternateIssuer() {
+    public String alternateIssuer() {
         return issuer(container.getHost().equals("127.0.0.1") ? "localhost" : "127.0.0.1");
     }
 
     private String issuer(String host) {
-        return "http://" + host + ":" + container.getMappedPort(8080) + "/realms/campride";
+        return "http://" + host + ":" + container.getMappedPort(containerPort) + "/realms/campride";
     }
 
     /** What the token endpoint returned; only {@code error} is ever safe to show. */
-    record Tokens(String access, String id, String error) {
+    public record Tokens(String access, String id, String error) {
     }
 
     /** A person signing in through the authorization code flow with PKCE, as the frontend does. */
-    Tokens signIn(String issuer, String client, String user, String extraScope) {
+    public Tokens signIn(String issuer, String client, String user, String extraScope) {
         String verifier = random();
         Map<String, String> query = authorizationRequest(client, extraScope);
         query.put("code_challenge", challenge(verifier));
@@ -135,12 +177,12 @@ public final class KeycloakServer implements AutoCloseable {
     }
 
     /** Signed in through another address of this server, which then is the token's issuer. */
-    String userToken(String issuer, String user) {
+    public String userToken(String issuer, String user) {
         return required(signIn(issuer, WEB, user, null));
     }
 
     /** The client-credentials grant as Carpooling sends it (client_secret_basic). */
-    Tokens clientCredentials(String client, String secret, String scope) {
+    public Tokens clientCredentials(String client, String secret, String scope) {
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("grant_type", "client_credentials");
         if (scope != null) {
@@ -156,13 +198,13 @@ public final class KeycloakServer implements AutoCloseable {
     }
 
     /** The password grant, which the realm must refuse to the frontend client. */
-    Tokens passwordGrant(String client, String user) {
+    public Tokens passwordGrant(String client, String user) {
         return tokens(send(form(issuer() + "/protocol/openid-connect/token",
                 Map.of("grant_type", "password", "client_id", client, "username", user, "password", userPassword))));
     }
 
     /** An authorization request without PKCE: the error Keycloak redirects back with. */
-    String errorWithoutPkce(String client) {
+    public String errorWithoutPkce(String client) {
         HttpResponse<String> answer = send(HttpRequest.newBuilder(URI.create(
                 issuer() + "/protocol/openid-connect/auth?" + encode(authorizationRequest(client, null)))));
         return answer.statusCode() == 302 ? parameter(location(answer), "error") : "answered_" + answer.statusCode();

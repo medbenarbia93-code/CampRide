@@ -29,7 +29,7 @@ public final class UserServiceApp {
     }
 
     /** The PRODUCTION application.yml, with H2 in place of MySQL (the full-stack tests use the real one). */
-    static ConfigurableApplicationContext startOnH2(String issuer, String... extra) {
+    public static ConfigurableApplicationContext startOnH2(String issuer, String... extra) {
         List<String> args = new ArrayList<>(List.of(
                 "--spring.config.location=" + productionConfig(),
                 "--spring.datasource.url=jdbc:h2:mem:keycloak_it_" + DATABASES.incrementAndGet()
@@ -38,12 +38,14 @@ public final class UserServiceApp {
                 "--spring.datasource.password=",
                 "--spring.flyway.enabled=false",
                 "--spring.jpa.hibernate.ddl-auto=create-drop",
-                "--USER_KEYCLOAK_ISSUER_URI=" + issuer, // the variable production reads
                 "--server.port=0",
                 "--spring.main.banner-mode=off",
                 "--spring.cloud.config.enabled=false",
                 "--spring.cloud.config.import-check.enabled=false",
                 "--eureka.client.enabled=false"));
+        if (issuer != null) {
+            args.add("--USER_KEYCLOAK_ISSUER_URI=" + issuer); // the variable production reads; null keeps its default
+        }
         args.addAll(List.of(extra));
         return new SpringApplicationBuilder(UserServiceApplication.class).run(args.toArray(new String[0]));
     }
@@ -82,6 +84,14 @@ public final class UserServiceApp {
         return HTTP.sendAsync(request(address, method, path, token, body), HttpResponse.BodyHandlers.ofString());
     }
 
+    public static JsonNode json(String body) {
+        try {
+            return JSON.readTree(body);
+        } catch (IOException e) {
+            throw new IllegalStateException("Not JSON");
+        }
+    }
+
     public static JsonNode json(HttpResponse<String> response) {
         try {
             return JSON.readTree(response.body());
@@ -90,7 +100,7 @@ public final class UserServiceApp {
         }
     }
 
-    static JsonNode header(String token) {
+    public static JsonNode header(String token) {
         return part(token, 0);
     }
 

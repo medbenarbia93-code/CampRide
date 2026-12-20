@@ -1,0 +1,2 @@
+# Everything the tooling generates: credentials, the realm that carries them, the seed. Never commit any of it.
+.generated/

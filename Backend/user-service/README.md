@@ -352,13 +352,156 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/js
 
 Réponse 200 : le profil complet, comme en consultation. 400 : corps absent, invalide ou champ non accepté. 401 / 415 / 503 : comme à l'inscription (un nombre comme `20111222` est refusé, envoyer `"20111222"`). 403 : pas le propriétaire, profil suspendu ou inexistant ; l'éligibilité est revérifiée sur la ligne verrouillée dans la transaction d'écriture. Deux modifications simultanées réussissent toutes deux : la dernière l'emporte.
 
+## Environnement de développement
+
+> **Développement uniquement.** Comptes synthétiques, mots de passe générés sur votre poste, Keycloak jetable : rien de ceci ne doit servir en production, et le service ne contient aucun code de développement.
+
+Il fournit, pour l'intégration avec Carpooling, un realm `campride` Keycloak 25 prêt à l'emploi et la graine `user_db` qui lui correspond. Tout vient d'**une seule définition** des comptes, `dev/DevEnvironment.java` ; le tableau ci-dessous en est la copie, vérifiée par un test.
+
+| Fichier | Rôle |
+|---|---|
+| `dev/DevEnvironment.java` | outil (JDK 17 seul) : définition des comptes, génération du realm, de la graine et des identifiants |
+| `dev/keycloak/campride-dev-realm.template.json` | modèle du realm : rôles, clients, scopes, audiences (sans compte ni secret) |
+| `dev/.generated/` | **ignoré par Git**, créé par l'outil : `campride-dev-realm.json`, `dev-seed.sql`, `credentials.env`, `keycloak-admin.env` |
+
+Rien de `dev/` n'est compilé, empaqueté ni exécuté par Maven ou par le service (le `Dockerfile` ne copie que le jar, et `.generated/` est ignoré par Git : un test le vérifie), et aucune migration Flyway ne contient de donnée de développement (V1 à V4 inchangées).
+
+### Prérequis et variables d'environnement
+JDK 17, Docker, et les ports libres 8180 (Keycloak), 3306 (MySQL de `docker-compose.yml`) et 8081. La base de développement s'appelle `user_db_dev` ; elle est distincte de `user_db`, qui n'est jamais touchée par ces étapes.
+
+| Variable | Pour | Effet |
+|---|---|---|
+| `DEV_USER_PASSWORD` | l'outil | mot de passe commun des cinq comptes ; sinon généré |
+| `DEV_READER_SECRET` | l'outil | secret du client `carpooling-user-reader` ; sinon généré |
+| `DEV_KEYCLOAK_ADMIN_PASSWORD` | l'outil | mot de passe de la console Keycloak (`admin`) ; sinon généré |
+| `USER_KEYCLOAK_ISSUER_URI` | le service | émetteur accepté, `http://localhost:8180/realms/campride` par défaut |
+| `USER_BOOTSTRAP_ADMIN_SUBJECT` | le service | initialisation du premier administrateur (voir ci-dessus) |
+| `SPRING_DATASOURCE_URL` | le service | **surcharge de développement** : vise `user_db_dev` au lieu de `user_db` (voir l'étape 3) |
+| `MYSQL_USER`, `MYSQL_PASSWORD` | le service | accès MySQL (valeurs de `docker-compose.yml`) |
+| `MYSQL_PWD` | le client `mysql` de la graine | mot de passe MySQL, à exporter dans votre shell |
+
+Une valeur fournie à l'outil doit faire 12 à 128 caractères parmi les lettres, chiffres et `. _ ~ -`. Elle n'est écrite que dans le realm généré.
+
+### Mise en place
+Depuis `Backend/user-service` :
+
+**1. Générer** le realm, la graine et les identifiants (relançable : les identifiants existants sont conservés) :
+```bash
+java dev/DevEnvironment.java init
+```
+
+**2. Keycloak.** Le Keycloak du `docker-compose.yml` occupe déjà le port 8180 et n'a pas ce realm : l'arrêter (sans rien modifier), puis démarrer le Keycloak de développement, jetable :
+```bash
+docker stop campride-keycloak
+docker run -d --name campride-dev-keycloak -p 8180:8180 \
+  --env-file dev/.generated/keycloak-admin.env \
+  -e KC_HTTP_PORT=8180 -e KC_HOSTNAME=http://localhost:8180 \
+  -v "$PWD/dev/.generated/campride-dev-realm.json:/opt/keycloak/data/import/campride-dev-realm.json:ro" \
+  quay.io/keycloak/keycloak:25.0 start-dev --import-realm
+```
+Attendre que `http://localhost:8180/realms/campride/.well-known/openid-configuration` réponde. Pour repartir de zéro : `docker rm -f campride-dev-keycloak`, puis relancer la commande.
+
+**3. Base de développement `user_db_dev`.** La graine ne s'exécute que dans une base **nommée exactement `user_db_dev`**, jamais dans `user_db` (même vide). Cette base est créée à la main, puis le service la migre lui-même ; une surcharge explicite de la source de données la lui désigne, pour cette étape, la suivante et la 5. Le service reste configuré sur `user_db` partout ailleurs : rien n'est changé dans `application.yml`.
+```bash
+docker compose up -d mysql            # le MySQL partagé ; ne touche pas à user_db
+docker exec campride-mysql mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS user_db_dev"   # root/root : docker-compose.yml
+export SPRING_DATASOURCE_URL='jdbc:mysql://localhost:3306/user_db_dev?serverTimezone=UTC'
+mvn spring-boot:run                   # Flyway crée V1 à V4 dans user_db_dev, puis arrêter le service
+```
+- La base est neuve : **pas** de `USER_MIGRATION_LEGACY_BASELINE` (il ne concerne que les bases créées par `init.sql`). L'URL ci-dessus n'a volontairement pas `createDatabaseIfNotExist` : une faute de frappe dans le nom n'invente pas de base.
+- Vérifier la cible avant d'aller plus loin : `docker exec campride-mysql mysql -uroot -proot -e "SELECT COUNT(*) FROM user_db_dev.flyway_schema_history"` doit donner 4. `user_db` ne doit pas avoir bougé.
+- Ne gardez `SPRING_DATASOURCE_URL` que dans le shell où vous développez ; un terminal sans elle vise `user_db`.
+
+**4. Graine.** Elle exige **deux** choses : la confirmation de session (`SET @campride_dev_seed`) **et** la base `user_db_dev` donnée en argument au client. Elle ne change jamais de base (aucun `USE`) :
+```bash
+export MYSQL_PWD='mot de passe de MYSQL_PASSWORD dans docker-compose.yml'
+docker exec -i -e MYSQL_PWD campride-mysql mysql -u campride \
+  --init-command="SET @campride_dev_seed='development-database'" user_db_dev < dev/.generated/dev-seed.sql
+```
+Elle affiche un tableau : `created` ou `already there` pour chaque compte.
+
+**5. Administrateur.** La graine ne donne **pas** le rôle `ADMINISTRATEUR` : le service l'accorde lui-même, par son initialisation unique (marqueur, verrou, ligne dans le journal d'administration), **dans la même base** `user_db_dev` (donc avec la même `SPRING_DATASOURCE_URL`). Démarrer le service avec le sujet de `administrateur`, puis redémarrer sans la variable `USER_BOOTSTRAP_ADMIN_SUBJECT` :
+```bash
+USER_BOOTSTRAP_ADMIN_SUBJECT=00000000-0000-4000-8000-000000000005 mvn spring-boot:run   # SPRING_DATASOURCE_URL toujours exportée
+```
+Le journal doit afficher `ADMINISTRATEUR granted to the configured profile`. Le service lit toujours `user_db_dev` tant que la surcharge est exportée ; Carpooling, lui, appelle le service, pas la base.
+
+**6. Vérifier.** Jeton machine de Carpooling, puis vérification d'un conducteur (le mot de passe ne s'affiche jamais) :
+```bash
+set -a; . dev/.generated/credentials.env; set +a
+TOKEN=$(curl -s -u "carpooling-user-reader:$DEV_READER_SECRET" -d grant_type=client_credentials \
+  -d scope=users.driver-verification.read \
+  http://localhost:8180/realms/campride/protocol/openid-connect/token | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8081/api/utilisateurs/00000000-0000-4000-8000-000000000003
+```
+Les personnes se connectent par le code d'autorisation avec PKCE (`campride-web`, redirection `http://localhost:4200/*`) : ni mot de passe direct ni compte de service sur ce client.
+
+### Comptes de développement
+Mot de passe commun : `DEV_USER_PASSWORD`, dans `dev/.generated/credentials.env` (ou la valeur que vous avez fournie). Courriels en `@campride.test` (domaine réservé, jamais livrable), vérifiés ; prénom `Dev`.
+
+| Compte | Sujet Keycloak (`sub`) | Rôles Keycloak | Rôles `user_db` après mise en place | Statut |
+|---|---|---|---|---|
+| `membre` | `00000000-0000-4000-8000-000000000001` | MEMBRE | MEMBRE | ACTIF |
+| `conducteur` | `00000000-0000-4000-8000-000000000002` | MEMBRE, CONDUCTEUR | MEMBRE, CONDUCTEUR | ACTIF |
+| `conducteur-suspendu` | `00000000-0000-4000-8000-000000000003` | MEMBRE, CONDUCTEUR | MEMBRE, CONDUCTEUR | SUSPENDU |
+| `organisateur` | `00000000-0000-4000-8000-000000000004` | MEMBRE, ORGANISATEUR | MEMBRE, ORGANISATEUR | ACTIF |
+| `administrateur` | `00000000-0000-4000-8000-000000000005` | MEMBRE, ADMINISTRATEUR | MEMBRE, ADMINISTRATEUR | ACTIF |
+
+- Les sujets 1, 2, 4 et 5 sont ceux du realm de test de Carpooling ; le 3 est son second conducteur.
+- Les rôles Keycloak et ceux de `user_db` sont les mêmes ; `ADMINISTRATEUR` n'arrive en base qu'à l'étape 5.
+- `conducteur-suspendu` est suspendu **dans `user_db` seulement** : son compte Keycloak est actif et son jeton porte `CONDUCTEUR`, comme en production (la suspension ne touche pas Keycloak). La vérification de Carpooling répond `SUSPENDU`.
+- Les identifiants internes (`utilisateur.id`) sont générés par la base et ne sont jamais les sujets Keycloak.
+- Le client `carpooling-user-reader` n'a aucun rôle : ni `ADMINISTRATEUR`, ni rôle métier. Son scope `users.driver-verification.read` est optionnel, à demander explicitement (`scope=`), comme le fait Carpooling.
+
+### Ce que fait la graine
+- N'ajoute que les profils absents (par sujet) et leurs rôles ; **ne modifie, ne supprime ni ne remplace rien**. Un profil déjà présent et identique (sujet, courriel, prénom, nom) est laissé tel quel, même si son statut ou ses rôles ont changé.
+- Relançable sans doublon : tout ou rien (une transaction), après des vérifications faites **avant** la première écriture.
+- Refuse, sans rien écrire, et dit pourquoi (le nom de la contrainte est le motif) : base sélectionnée autre que `user_db_dev` ; session sans confirmation ; Flyway en dessous de V4 ou en échec ; rôle métier absent ; sujet déjà présent avec d'autres données ; courriel déjà pris par un autre sujet ; identifiant interne égal à un sujet de développement.
+- Ne touche ni `journal_administration` ni `initialisation_admin` : aucune action d'administrateur n'est inventée.
+- Vérifie **en premier** la base sélectionnée (`DATABASE()`), par une comparaison exacte, sensible à la casse et sans remplissage : `user_db`, `USER_DB_DEV`, `user_db_dev2`, etc. sont refusées, même migrées et vides. Sans aucune base sélectionnée, MySQL refuse la première instruction (`No database selected`). Rien ne dépend du domaine des courriels.
+- Reste transactionnelle : une erreur après la première insertion laisse la transaction ouverte, le client `mysql` s'arrête et MySQL annule tout (aucun profil ni rôle partiel). Après correction, relancer suffit.
+
+### Émetteur public et `KC_HOSTNAME`
+Le service n'accepte que les jetons dont `iss` est **exactement** `USER_KEYCLOAK_ISSUER_URI`. Sans nom d'hôte configuré, Keycloak déduit `iss` de l'adresse par laquelle on l'appelle : un jeton obtenu par `127.0.0.1` est refusé par un service qui attend `localhost`. `KC_HOSTNAME=http://localhost:8180` fixe l'émetteur à `http://localhost:8180/realms/campride`, quelle que soit l'adresse d'appel, et c'est la valeur par défaut du service. Avec un autre port ou nom d'hôte, changez les deux ensemble (`KC_HOSTNAME` et `USER_KEYCLOAK_ISSUER_URI`). Le navigateur, le frontend, Carpooling et User Service doivent tous obtenir et vérifier des jetons de cet émetteur ; l'appel d'un conteneur à `http://keycloak:8180` en donnerait un autre. Le `docker-compose.yml` partagé ne définit pas `KC_HOSTNAME` : à traiter lors de l'intégration avec Carpooling.
+
+### Gestion des identifiants
+- Générés avec `SecureRandom` (256 bits) dans `dev/.generated/`, lisibles par vous seul (`rw-------` quand le système le permet), ignorés par Git. Ne jamais les committer, les coller dans un ticket ni les mettre dans un `.env` suivi.
+- Le realm généré **contient** les mots de passe et le secret (Keycloak ne les accepte qu'ainsi). Les marqueurs `${VARIABLE}` ne conviennent pas : si la variable manque, Keycloak garde le texte tel quel comme mot de passe.
+- Changer un identifiant : le fournir par l'environnement ou supprimer sa ligne dans `credentials.env`, relancer `init`, puis `docker rm -f campride-dev-keycloak` et recréer le conteneur. Carpooling reçoit le secret du client par l'environnement de son propre service, jamais par Git.
+- Le service n'a aucun identifiant d'administration Keycloak, et n'en reçoit jamais.
+
+### Dépannage
+| Symptôme | Cause probable | Que faire |
+|---|---|---|
+| `Realm does not exist` | Keycloak n'a pas importé le fichier | `docker logs campride-dev-keycloak` ; sous Linux, le fichier `rw-------` doit appartenir à l'utilisateur du conteneur : `docker run --user "$(id -u):$(id -g)"` ou `chmod 644` le temps de l'import |
+| 401 `invalid_token` avec un jeton valide | `iss` ≠ `USER_KEYCLOAK_ISSUER_URI` | décoder le jeton (`iss`), aligner `KC_HOSTNAME` et la variable |
+| 503 au premier appel | Keycloak injoignable ou plus lent que `USER_JWT_READ_TIMEOUT` | attendre le démarrage de Keycloak ; voir les délais ci-dessus |
+| 403 `insufficient_scope` pour Carpooling | le scope n'est pas demandé | ajouter `scope=users.driver-verification.read` |
+| `refused_the_selected_database_is_not_user_db_dev` | la base passée au client n'est pas `user_db_dev` | la graine ne vise que `user_db_dev` : étape 3, puis relancer avec ce nom |
+| `No database selected` | aucun nom de base en argument de `mysql` | ajouter `user_db_dev` avant le `<` |
+| autre `refused_...` à la graine | une vérification a refusé (le nom dit laquelle) | lire le nom, corriger la base ; rien n'a été écrit |
+| le service touche `user_db` au lieu de `user_db_dev` | `SPRING_DATASOURCE_URL` absente de ce shell | l'exporter (étape 3) avant `mvn spring-boot:run` |
+| `Unknown database 'user_db_dev'` au démarrage | la base n'a pas été créée (l'URL n'a pas `createDatabaseIfNotExist`) | `CREATE DATABASE user_db_dev` (étape 3) |
+| `flyway_schema_history doesn't exist` | le service n'a jamais migré `user_db_dev` | étape 3 (avec la surcharge) |
+| `refused_the_session_did_not_opt_in...` | `--init-command` oublié | reprendre la commande de l'étape 4 |
+| `administrateur` reçoit 403 | initialisation déjà consommée (la base avait un administrateur) ou étape 5 oubliée | « Reprise manuelle » ci-dessus, ou une base neuve |
+| le service ne démarre pas, schéma refusé | il vise `user_db` (créée par `init.sql`) | utiliser `user_db_dev` (étape 3) ; l'adoption de `user_db` reste décrite plus haut et n'a rien à voir avec la graine |
+| `init` : « must be 12 to 128 characters » | identifiant fourni trop faible ou avec un caractère interdit | en fournir un autre |
+
+### Développement et production
+- Ces comptes, leurs courriels et le mot de passe commun sont fictifs ; en production le realm est géré par l'équipe, avec de vrais comptes, `sslRequired` strict, un nom d'hôte public et des secrets gérés hors du dépôt.
+- Keycloak de développement : `start-dev`, base interne au conteneur (perdue avec lui), HTTP, administrateur local. Pas de haute disponibilité ni de sauvegarde.
+- La synchronisation des rôles entre `user_db` et Keycloak n'existe pas encore : changer un rôle par l'API ne change pas le jeton (voir « Effets hors de `user_db` »).
+- Les rôles et le statut des comptes de développement ne sont pas journalisés (état de départ) ; seule l'initialisation de l'administrateur l'est.
+- Le realm de test des tests automatisés (`src/test/resources/keycloak`) est distinct : il garde des cas négatifs qu'il ne faut pas copier ici.
+
 ## Tests
 
 ```bash
 mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 mvn -Pkeycloak-it test  # ajoute les tests avec un vrai Keycloak 25 jetable (Docker requis)
-mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble)
+mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble), dont `KeycloakDevEnvironmentIT`
 ```
 Lancer `mvn clean` en changeant de profils.
 
