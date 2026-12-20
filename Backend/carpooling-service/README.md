@@ -19,11 +19,12 @@
 
 ## Interactions
 
-- **Appelle** : User Service : GET /api/utilisateurs/{id} (OpenFeign) pour vérifier le conducteur.
+- **Appelle** : User Service : GET /api/utilisateurs/{id} (OpenFeign) pour vérifier le conducteur, à la **publication** et à la **modification** d'un trajet.
+- **Règle métier** : un conducteur suspendu (ou inconnu, ou sans le rôle CONDUCTEUR) ne peut **ni publier ni modifier** un trajet (403) ; il peut toujours **annuler** ses propres trajets (mêmes règles qu'avant, sans appel à User Service). La consultation publique ne change pas. Lors d'une modification, la propriété et les règles locales sont contrôlées avant l'appel (sans verrou), puis recontrôlées après, trajet verrouillé : aucune transaction, connexion ni verrou n'est tenu pendant l'appel.
 - **Appelé par** : Booking Service : POST /api/trajets/{id}/blocages.
 - **Publie** : RidePublished, RideCancelled.
 - **Consomme** : ReservationConfirmed (confirme le blocage), ReservationCancelled (libère les places).
-- **Si un service appelé est indisponible** : Si User Service est indisponible, la publication d'un trajet répond 503 (circuit breaker) ; la recherche et la consultation restent disponibles car elles ne dépendent d'aucun autre service.
+- **Si un service appelé est indisponible** : Si User Service est indisponible, la publication et la modification d'un trajet répondent 503 (circuit breaker) ; la recherche et la consultation restent disponibles car elles ne dépendent d'aucun autre service.
 
 ## Sécurité (jetons Keycloak)
 
@@ -55,7 +56,7 @@ La vérification du conducteur (`GET /api/utilisateurs/{sub du conducteur}`) est
 
 | Variable d'environnement | Défaut | Rôle |
 |---|---|---|
-| `CARPOOLING_USER_SERVICE_CLIENT_SECRET` | **aucun** | Secret du compte de service. Sans lui : la publication répond 503, la recherche et la consultation restent disponibles |
+| `CARPOOLING_USER_SERVICE_CLIENT_SECRET` | **aucun** | Secret du compte de service. Sans lui : la publication et la modification répondent 503, la recherche et la consultation restent disponibles |
 | `CARPOOLING_USER_SERVICE_CLIENT_ID` | `carpooling-user-reader` | Ne pas définir à vide (le démarrage échouerait) |
 | `CARPOOLING_USER_SERVICE_TOKEN_URI` | `http://localhost:8180/realms/campride/protocol/openid-connect/token` | Point de terminaison des jetons |
 | `CARPOOLING_USER_SERVICE_SCOPE` | `users.driver-verification.read` | Scope demandé |
@@ -77,7 +78,7 @@ L'obtention du jeton est bornée par `carpooling.user-service.token.connect-time
 | `403` avec `error="insufficient_scope"` | 503, jeton conservé | ignoré | `INSUFFICIENT_SCOPE` |
 | Autre `401`/`403` | 503, jeton conservé | échec | `ACCESS_DENIED` |
 
-Les motifs apparaissent dans un avertissement `Service utilisateur indisponible : <MOTIF>`, sans message d'exception, en-tête ni jeton ; la réponse HTTP reste générique. Ce service ne relance pas, et la relance du load balancer est désactivée pour `user-service` seulement (`spring.cloud.loadbalancer.clients.user-service.retry.max-retries-on-next-service-instance: 0` ; ne pas la remplacer par `retry.enabled: false`, qui fait échouer tous les appels avec OpenFeign 4.1.3), une consultation qui dépasse le délai émet une seule requête, sans bascule vers une autre instance. Après une éviction, c'est la requête suivante qui obtient un nouveau jeton, et le rejet tardif d'un ancien jeton n'évince pas le nouveau. « Ignoré » = ni succès ni échec (`ignore-exceptions` dans `application.yml`). Une erreur de configuration OAuth n'ouvre donc jamais le circuit : chaque publication retente l'obtention du jeton jusqu'à correction.
+Les motifs apparaissent dans un avertissement `Service utilisateur indisponible : <MOTIF>`, sans message d'exception, en-tête ni jeton ; la réponse HTTP reste générique. Ce service ne relance pas, et la relance du load balancer est désactivée pour `user-service` seulement (`spring.cloud.loadbalancer.clients.user-service.retry.max-retries-on-next-service-instance: 0` ; ne pas la remplacer par `retry.enabled: false`, qui fait échouer tous les appels avec OpenFeign 4.1.3), une consultation qui dépasse le délai émet une seule requête, sans bascule vers une autre instance. Après une éviction, c'est la requête suivante qui obtient un nouveau jeton, et le rejet tardif d'un ancien jeton n'évince pas le nouveau. « Ignoré » = ni succès ni échec (`ignore-exceptions` dans `application.yml`). Une erreur de configuration OAuth n'ouvre donc jamais le circuit : chaque publication ou modification retente l'obtention du jeton jusqu'à correction.
 
 ### Contrat **provisoire** (à confirmer avec User Service et le realm partagé)
 - Realm : client `carpooling-user-reader` confidentiel, comptes de service uniquement ; scope `users.driver-verification.read` qui lui est réservé ; *audience mapper* ajoutant `user-service` à `aud`.

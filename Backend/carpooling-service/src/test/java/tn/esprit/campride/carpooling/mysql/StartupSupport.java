@@ -110,8 +110,12 @@ final class StartupSupport {
         }
     }
 
+    /** Run while a driver verification is "in flight"; lets a test act during the remote call. */
+    static volatile Runnable duringVerification = () -> { };
+
     private static UserServiceClient activeDriverUserService() {
         return id -> {
+            duringVerification.run();
             UserResponseDTO user = new UserResponseDTO();
             user.setKeycloakSubject(id.toString());
             user.setStatut("ACTIF");

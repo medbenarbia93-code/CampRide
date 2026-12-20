@@ -176,10 +176,26 @@ public class TrajetServiceImpl implements ITrajetService {
         return toDetailDto(t);
     }
 
+    /**
+     * Same shape as publication: local rules are checked without any lock (ownership before any remote call), the
+     * driver's eligibility is verified while no transaction, connection or row lock is held, then everything local is
+     * checked again on the freshly locked trip, which may have changed meanwhile. Cancellation needs no verification.
+     */
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.SUPPORTS)
     public TrajetResponseDTO modifierTrajet(UUID id, UUID conducteurId, TrajetUpdateDTO dto) {
-        Trajet t = loadModifiable(id, conducteurId);
+        readTx.executeWithoutResult(status -> preparerModification(
+                trajetRepository.findById(id).orElseThrow(() -> new TrajetNotFoundException(id)), conducteurId, dto));
+        driverVerificationService.verifierConducteurActif(conducteurId);
+        return writeTx.execute(status -> appliquerModification(id, conducteurId, dto));
+    }
+
+    private record Modification(Vehicule vehicule, String depart, String destination, int total, int disponibles) {
+    }
+
+    /** Every local rule of a modification, without changing anything. */
+    private Modification preparerModification(Trajet t, UUID conducteurId, TrajetUpdateDTO dto) {
+        requireModifiable(t, conducteurId);
 
         Vehicule vehicule = t.getVehicule();
         if (dto.getVehiculeId() != null && !dto.getVehiculeId().equals(vehicule.getId())) {
@@ -202,14 +218,19 @@ public class TrajetServiceImpl implements ITrajetService {
             throw new TrajetInvalideException(
                     "Capacite (" + total + ") inferieure aux places deja reservees (" + occupees + ")");
         }
-        int disponibles = total - occupees;
 
-        // the trip row is already locked: no hold can appear or change state between this check and the update
         requireModificationAutorisee(t, vehicule, depart, destination, dto);
+        return new Modification(vehicule, depart, destination, total, total - occupees);
+    }
 
-        t.setVehicule(vehicule);
-        t.setDepart(depart);
-        t.setDestination(destination);
+    private TrajetResponseDTO appliquerModification(UUID id, UUID conducteurId, TrajetUpdateDTO dto) {
+        Trajet t = trajetRepository.findByIdForUpdate(id).orElseThrow(() -> new TrajetNotFoundException(id));
+        // the trip row is now locked: no hold can appear or change state between these checks and the update
+        Modification m = preparerModification(t, conducteurId, dto);
+
+        t.setVehicule(m.vehicule());
+        t.setDepart(m.depart());
+        t.setDestination(m.destination());
         if (dto.getSortieId() != null) {
             t.setSortieId(dto.getSortieId());
         }
@@ -219,9 +240,9 @@ public class TrajetServiceImpl implements ITrajetService {
         if (dto.getPrixParPlace() != null) {
             t.setPrixParPlace(dto.getPrixParPlace());
         }
-        t.setPlacesTotales(total);
-        t.setPlacesDisponibles(disponibles);
-        t.setStatut(disponibles == 0 ? StatutTrajet.COMPLET : StatutTrajet.PUBLIE);
+        t.setPlacesTotales(m.total());
+        t.setPlacesDisponibles(m.disponibles());
+        t.setStatut(m.disponibles() == 0 ? StatutTrajet.COMPLET : StatutTrajet.PUBLIE);
         return toDetailDto(trajetRepository.save(t));
     }
 
@@ -256,16 +277,20 @@ public class TrajetServiceImpl implements ITrajetService {
 
     private Trajet loadModifiable(UUID id, UUID conducteurId) {
         Trajet t = trajetRepository.findByIdForUpdate(id).orElseThrow(() -> new TrajetNotFoundException(id));
+        requireModifiable(t, conducteurId);
+        return t;
+    }
+
+    private void requireModifiable(Trajet t, UUID conducteurId) {
         if (!t.getConducteurId().equals(conducteurId)) {
             throw new OperationNonAutoriseeException("Seul le conducteur du trajet peut effectuer cette operation");
         }
         if (t.getStatut() == StatutTrajet.ANNULE || t.getStatut() == StatutTrajet.TERMINE) {
             throw new TrajetStatutInvalideException("Trajet " + t.getStatut() + " : operation impossible");
         }
-        if (!t.getDateDepart().isAfter(LocalDateTime.now(clock))) { // read after the trip row lock
+        if (!t.getDateDepart().isAfter(LocalDateTime.now(clock))) { // in the write phase: read after the row lock
             throw new TrajetStatutInvalideException("Trajet deja parti : operation impossible");
         }
-        return t;
     }
 
     private static void requireVehiculeOwner(Vehicule v, UUID conducteurId) {
