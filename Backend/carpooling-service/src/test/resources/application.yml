@@ -20,6 +20,7 @@ spring:
     password: ""
     driver-class-name: org.h2.Driver
   jpa:
+    open-in-view: false   # as in production: lazy loading outside a transaction fails here too
     hibernate:
       ddl-auto: create-drop
   security:

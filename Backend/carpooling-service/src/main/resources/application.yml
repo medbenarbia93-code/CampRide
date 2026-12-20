@@ -20,6 +20,7 @@ spring:
       # Never touches the global setting. Requires MySQL: the H2 tests use their own datasource configuration.
       connection-init-sql: SET SESSION innodb_lock_wait_timeout = ${CARPOOLING_LOCK_WAIT_SECONDS:5}
   jpa:
+    open-in-view: false     # else a request keeps its pooled connection while waiting on User Service
     hibernate:
       ddl-auto: validate   # Hibernate only checks the schema; it never creates or alters it
   cloud:
