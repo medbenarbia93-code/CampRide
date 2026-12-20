@@ -13,6 +13,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -23,13 +24,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Real Feign client + LoadBalancer (static discovery instance) + Resilience4j against a local HTTP stub.
- * Security is untouched; only the JwtDecoder is mocked since no issuer is configured in tests.
+ * Security is untouched; only the JwtDecoder is mocked since no issuer is configured in tests. The stub also plays the
+ * token endpoint (real Keycloak tokens are covered by KeycloakUserServiceClientIT).
  */
 @SpringBootTest
 class UserServiceClientIntegrationTest {
@@ -40,11 +46,16 @@ class UserServiceClientIntegrationTest {
     private static volatile long delayMs = 0;
     private static final AtomicInteger HITS = new AtomicInteger();
     private static final List<String> REQUESTS = new CopyOnWriteArrayList<>();
+    private static volatile int tokenStatus = 200;
+    private static final AtomicInteger ISSUED = new AtomicInteger();
+    private static final List<String> TOKEN_REQUESTS = new CopyOnWriteArrayList<>();
+    private static final String SECRET = UUID.randomUUID().toString();
 
     @MockBean JwtDecoder jwtDecoder;
     @Autowired UserServiceClient client;
     @Autowired DriverVerificationService verification;
     @Autowired CircuitBreakerRegistry registry;
+    @Autowired OAuth2AuthorizedClientService authorizedClients;
 
     private final UUID id = UUID.randomUUID();
 
@@ -54,7 +65,7 @@ class UserServiceClientIntegrationTest {
             s.createContext("/", ex -> {
                 HITS.incrementAndGet();
                 REQUESTS.add(ex.getRequestMethod() + " " + ex.getRequestURI().getPath()
-                        + (ex.getRequestHeaders().containsKey("Authorization") ? " [auth]" : ""));
+                        + " " + ex.getRequestHeaders().getOrDefault("Authorization", List.of()));
                 try {
                     Thread.sleep(delayMs);
                 } catch (InterruptedException ignored) {
@@ -68,6 +79,18 @@ class UserServiceClientIntegrationTest {
                 }
                 ex.close();
             });
+            s.createContext("/token", ex -> {
+                String form = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                TOKEN_REQUESTS.add(ex.getRequestHeaders().getFirst("Authorization") + " " + form);
+                byte[] bytes = (tokenStatus == 200
+                        ? "{\"access_token\":\"svc-" + ISSUED.incrementAndGet()
+                                + "\",\"token_type\":\"Bearer\",\"expires_in\":300}"
+                        : "{\"error\":\"invalid_client\"}").getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(tokenStatus, bytes.length);
+                ex.getResponseBody().write(bytes);
+                ex.close();
+            });
             s.start();
             return s;
         } catch (IOException e) {
@@ -79,6 +102,13 @@ class UserServiceClientIntegrationTest {
     static void props(DynamicPropertyRegistry r) {
         r.add("spring.cloud.discovery.client.simple.instances.user-service[0].uri",
                 () -> "http://127.0.0.1:" + SERVER.getAddress().getPort());
+        String registration = "spring.security.oauth2.client.registration.user-service.";
+        r.add(registration + "authorization-grant-type", () -> "client_credentials");
+        r.add(registration + "client-id", () -> "carpooling-user-reader");
+        r.add(registration + "client-secret", () -> SECRET);
+        r.add(registration + "scope", () -> "users.driver-verification.read");
+        r.add("spring.security.oauth2.client.provider.user-service.token-uri",
+                () -> "http://127.0.0.1:" + SERVER.getAddress().getPort() + "/token");
     }
 
     @AfterAll
@@ -94,6 +124,10 @@ class UserServiceClientIntegrationTest {
         body = "";
         HITS.set(0);
         REQUESTS.clear();
+        tokenStatus = 200;
+        ISSUED.set(0);
+        TOKEN_REQUESTS.clear();
+        authorizedClients.removeAuthorizedClient("user-service", "carpooling-user-reader");
     }
 
     private String user(String subject, String statut, String roles) {
@@ -102,15 +136,33 @@ class UserServiceClientIntegrationTest {
     }
 
     @Test
-    void mapsRequestAndResponseWithoutForwardingCredentials() {
+    void sendsTheServiceToken_neverTheCallers_andMapsTheResponse() {
+        var driver = Jwt.withTokenValue("driver-token").header("alg", "RS256").subject(id.toString()).build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(driver));
         body = user(id.toString(), "ACTIF", "[\"MEMBRE\",\"CONDUCTEUR\"]");
 
         var dto = client.getUtilisateur(id);
+        SecurityContextHolder.clearContext();
+        client.getUtilisateur(id);
 
-        assertThat(REQUESTS).containsExactly("GET /api/utilisateurs/" + id);
+        String expected = "GET /api/utilisateurs/" + id + " [Bearer svc-1]";
+        assertThat(REQUESTS).containsExactly(expected, expected); // one token, reused
+        String basic = "Basic " + Base64.getEncoder()
+                .encodeToString(("carpooling-user-reader:" + SECRET).getBytes(StandardCharsets.UTF_8));
+        assertThat(TOKEN_REQUESTS).singleElement().satisfies(request -> assertThat(request).startsWith(basic)
+                .contains("grant_type=client_credentials", "scope=users.driver-verification.read"));
         assertThat(dto.getKeycloakSubject()).isEqualTo(id.toString());
         assertThat(dto.getStatut()).isEqualTo("ACTIF");
         assertThat(dto.getRoles()).containsExactly("MEMBRE", "CONDUCTEUR");
+    }
+
+    @Test
+    void withoutAToken_userServiceIsNeverCalled() {
+        tokenStatus = 401;
+        assertThatThrownBy(() -> verification.verifierConducteurActif(id))
+                .isInstanceOf(ServiceUtilisateurIndisponibleException.class);
+        assertThat(TOKEN_REQUESTS).hasSize(1);
+        assertThat(REQUESTS).isEmpty();
     }
 
     @Test

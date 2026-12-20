@@ -50,6 +50,16 @@ spring:
           max-interval: 5s
   security:
     oauth2:
+      client:
+        registration:
+          user-service:          # this service's own account, used only to call User Service
+            authorization-grant-type: client_credentials
+            client-id: ${CARPOOLING_USER_SERVICE_CLIENT_ID:carpooling-user-reader}
+            client-secret: ${CARPOOLING_USER_SERVICE_CLIENT_SECRET:}   # no default: without it, publication answers 503
+            scope: ${CARPOOLING_USER_SERVICE_SCOPE:users.driver-verification.read}
+        provider:
+          user-service:
+            token-uri: ${CARPOOLING_USER_SERVICE_TOKEN_URI:http://localhost:8180/realms/campride/protocol/openid-connect/token}
       resourceserver:
         jwt:
           issuer-uri: http://localhost:8180/realms/campride
@@ -75,6 +85,10 @@ resilience4j:
       default:
         timeout-duration: 5s
 carpooling:
+  user-service:
+    token:                      # bounds on obtaining the service token
+      connect-timeout: PT1S
+      read-timeout: PT2S
   migration:
     # One-time opt-in: verify, then baseline at version 1, a database created by the shared infra/mysql/init.sql.
     # Disabled by default; back up the database first and turn it off again after the first successful start.

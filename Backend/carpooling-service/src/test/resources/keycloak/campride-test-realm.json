@@ -120,6 +120,33 @@
         "include.in.token.scope": "true"
       },
       "protocolMappers": []
+    },
+    {
+      "name": "users.driver-verification.read",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": []
+    },
+    {
+      "name": "user-service-audience",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "user-service-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "user-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -241,6 +268,30 @@
       "optionalClientScopes": [],
       "attributes": {
         "access.token.lifespan": "1"
+      }
+    },
+    {
+      "clientId": "carpooling-user-reader",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "publicClient": false,
+      "secret": "__READER_SECRET__",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "user-service-audience"
+      ],
+      "optionalClientScopes": [
+        "users.driver-verification.read"
+      ],
+      "attributes": {
+        "access.token.lifespan": "70",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false"
       }
     }
   ],

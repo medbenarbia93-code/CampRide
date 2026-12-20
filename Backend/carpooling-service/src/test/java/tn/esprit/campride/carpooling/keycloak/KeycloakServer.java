@@ -30,7 +30,8 @@ final class KeycloakServer implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final String userPassword = random();
-    private final Map<String, String> clientSecrets = Map.of("booking-service", random(), "other-service", random());
+    private final Map<String, String> clientSecrets = Map.of("booking-service", random(), "other-service", random(),
+            "carpooling-user-reader", random());
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final GenericContainer<?> container;
 
@@ -38,7 +39,8 @@ final class KeycloakServer implements AutoCloseable {
         String realm = read("/keycloak/campride-test-realm.json")
                 .replace("__USER_PASSWORD__", userPassword)
                 .replace("__BOOKING_SECRET__", clientSecrets.get("booking-service"))
-                .replace("__OTHER_SECRET__", clientSecrets.get("other-service"));
+                .replace("__OTHER_SECRET__", clientSecrets.get("other-service"))
+                .replace("__READER_SECRET__", clientSecrets.get("carpooling-user-reader"));
         container = new GenericContainer<>("quay.io/keycloak/keycloak:25.0") // version of docker-compose.yml
                 .withCommand("start-dev", "--import-realm")
                 .withEnv("JAVA_OPTS_APPEND", "-Xmx512m")
@@ -61,6 +63,11 @@ final class KeycloakServer implements AutoCloseable {
 
     private String issuer(String host) {
         return "http://" + host + ":" + container.getMappedPort(8080) + "/realms/campride";
+    }
+
+    /** To configure the application under test; never print it. */
+    String clientSecret(String client) {
+        return clientSecrets.get(client);
     }
 
     /** Password grant of a test user; {@code scope} may be null. */

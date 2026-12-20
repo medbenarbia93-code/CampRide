@@ -49,6 +49,23 @@ Tests avec un Keycloak réel jetable (Docker, realm réservé aux tests dans `sr
 mvn -Pkeycloak-it test
 ```
 
+## Appel vers User Service (identité de service)
+
+La vérification du conducteur (`GET /api/utilisateurs/{sub du conducteur}`) est authentifiée par un **jeton propre au service** (OAuth2 `client_credentials`). Le jeton du conducteur n'est **jamais** transmis, et seul ce client Feign reçoit le jeton. Il est mis en cache puis renouvelé 60 s avant son expiration (une durée de vie ≤ 60 s impose donc un nouveau jeton à chaque appel).
+
+| Variable d'environnement | Défaut | Rôle |
+|---|---|---|
+| `CARPOOLING_USER_SERVICE_CLIENT_SECRET` | **aucun** | Secret du compte de service. Sans lui : la publication répond 503, la recherche et la consultation restent disponibles |
+| `CARPOOLING_USER_SERVICE_CLIENT_ID` | `carpooling-user-reader` | Ne pas définir à vide (le démarrage échouerait) |
+| `CARPOOLING_USER_SERVICE_TOKEN_URI` | `http://localhost:8180/realms/campride/protocol/openid-connect/token` | Point de terminaison des jetons |
+| `CARPOOLING_USER_SERVICE_SCOPE` | `users.driver-verification.read` | Scope demandé |
+
+L'obtention du jeton est bornée par `carpooling.user-service.token.connect-timeout` (1 s) et `read-timeout` (2 s). Jeton impossible à obtenir ou refusé : **503**, aucune écriture (trajet ou outbox), et aucun appel sans authentification. Ne pas activer la journalisation Feign `HEADERS`/`FULL` pour `user-service` : elle écrirait le jeton dans les journaux.
+
+### Contrat **provisoire** (à confirmer avec User Service et le realm partagé)
+- Realm : client `carpooling-user-reader` confidentiel, comptes de service uniquement ; scope `users.driver-verification.read` qui lui est réservé ; *audience mapper* ajoutant `user-service` à `aud`.
+- User Service : accepte sur `GET /api/utilisateurs/{id}` un jeton dont `aud` contient `user-service`, `azp` est `carpooling-user-reader` et `scope` contient `users.driver-verification.read` ; `{id}` est le **sujet Keycloak** ; la réponse contient `keycloakSubject`, `statut` (`ACTIF`) et `roles` (`CONDUCTEUR`).
+
 ## Migrations de base de données (Flyway)
 
 Flyway gère le schéma de `carpooling_db` (`src/main/resources/db/migration`, V1 = tables d'origine de `init.sql`, V2 = schéma complet). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier V1/V2 une fois appliquées : ajouter une migration V3.
