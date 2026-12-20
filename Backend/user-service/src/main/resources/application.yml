@@ -43,3 +43,7 @@ user:
     # One-time opt-in: verify, then baseline at version 1, a database created by the shared infra/mysql/init.sql.
     # Disabled by default; back up the database first and turn it off again after the first successful start.
     legacy-baseline: ${USER_MIGRATION_LEGACY_BASELINE:false}
+logging:
+  level:
+    # it logs the database's error text, which quotes row values ("Duplicate entry '<email>'")
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"

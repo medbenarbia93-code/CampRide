@@ -30,13 +30,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import tn.esprit.campride.testsupport.EmetteurDeTest;
+import tn.esprit.campride.user.entity.Role;
+import tn.esprit.campride.user.enums.CodeRole;
+import tn.esprit.campride.user.repository.RoleRepository;
 
 @ExtendWith(OutputCaptureExtension.class)
 class AuthentificationJwtTest extends SecurityTestBase {
+
+    @Autowired
+    private RoleRepository roles;
 
     private static final String SUBJECT = "00000000-0000-4000-8000-00000000000a";
     private static final String PROFIL = "/api/utilisateurs/" + SUBJECT;
@@ -136,24 +143,28 @@ class AuthentificationJwtTest extends SecurityTestBase {
 
     @Test
     void readsTheIdentityFromTheTokenAndNeverFromTheRequest() throws Exception {
+        roles.saveAndFlush(roles.findByCode(CodeRole.MEMBRE).orElseGet(() -> new Role(CodeRole.MEMBRE, "Membre")));
         String token = signer(personne(SUBJECT.toUpperCase())
                 .claim("email", "amal@campride.test").claim("email_verified", true)
                 .claim("given_name", "Amal").claim("family_name", "Test"));
 
         envoyer(post("/api/utilisateurs").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"subject\":\"" + UUID.randomUUID() + "\",\"email\":\"autre@campride.test\"}"), token)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.subject").value(SUBJECT))
+                .andExpect(status().isBadRequest());
+        envoyer(post("/api/utilisateurs"), token)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.keycloakSubject").value(SUBJECT))
                 .andExpect(jsonPath("$.email").value("amal@campride.test"))
-                .andExpect(jsonPath("$.emailVerifie").value(true))
                 .andExpect(jsonPath("$.prenom").value("Amal"))
                 .andExpect(jsonPath("$.nom").value("Test"));
     }
 
     @Test
     void doesNotTreatAMissingOrTextualEmailVerificationAsVerified() throws Exception {
-        envoyer(post("/api/utilisateurs"), signer(personne(SUBJECT).claim("email_verified", "true")))
-                .andExpect(jsonPath("$.emailVerifie").value(false));
+        for (Object verification : new Object[] {"true", null, false}) {
+            envoyer(post("/api/utilisateurs"), signer(personne(SUBJECT).claim("email_verified", verification)))
+                    .andExpect(status().isForbidden());
+        }
     }
 
     @Test

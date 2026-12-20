@@ -84,7 +84,12 @@ public final class EmetteurDeTest {
 
     /** A person signed in through the frontend, holding these realm roles. */
     public static JWTClaimsSet.Builder personne(String subject, String... roles) {
-        return revendications(FRONTEND, subject).claim("realm_access", Map.of("roles", List.of(roles)));
+        return revendications(FRONTEND, subject)
+                .claim("realm_access", Map.of("roles", List.of(roles)))
+                .claim("email", subject + "@campride.test")
+                .claim("email_verified", true)
+                .claim("given_name", "Test")
+                .claim("family_name", "Utilisateur");
     }
 
     /** Carpooling's service account. */

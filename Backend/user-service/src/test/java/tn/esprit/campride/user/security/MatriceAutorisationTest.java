@@ -112,7 +112,8 @@ class MatriceAutorisationTest extends SecurityTestBase {
 
         //                                                                 anon own other admin jwt  db  susp machine
         List<Ligne> lignes = List.of(
-                new Ligne("register", () -> post("/api/utilisateurs"),      401, 200, 200, 200, 200, 200, 200, 403),
+                // every person here already has a profile: 409 means authorized and refused by the business rule
+                new Ligne("register", () -> post("/api/utilisateurs"),      401, 409, 409, 409, 409, 409, 409, 403),
                 new Ligne("read profile", () -> get(cible),                 401, 200, 403, 200, 403, 403, 403, 200),
                 new Ligne("update profile", () -> patch(cible),             401, 200, 403, 403, 403, 403, 403, 403),
                 new Ligne("read roles", () -> get(cible + "/roles"),        401, 200, 403, 200, 403, 403, 403, 403),
@@ -180,9 +181,10 @@ class MatriceAutorisationTest extends SecurityTestBase {
     void registrationNeedsNoProfileButModificationDoes() throws Exception {
         String nouveau = UUID.randomUUID().toString();
 
-        envoyer(post("/api/utilisateurs"), signer(personne(nouveau))).andExpect(status().isOk());
         envoyer(get("/api/utilisateurs/" + nouveau), signer(personne(nouveau))).andExpect(status().isOk());
         envoyer(patch("/api/utilisateurs/" + nouveau), signer(personne(nouveau))).andExpect(status().isForbidden());
+        envoyer(post("/api/utilisateurs"), signer(personne(nouveau))).andExpect(status().isCreated());
+        envoyer(patch("/api/utilisateurs/" + nouveau), signer(personne(nouveau))).andExpect(status().isOk());
     }
 
     @Test

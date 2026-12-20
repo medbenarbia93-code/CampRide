@@ -151,13 +151,16 @@ final class MySqlSupport {
                 "--spring.datasource.url=" + url(database),
                 "--spring.datasource.username=" + MYSQL.getUsername(),
                 "--spring.datasource.password=" + MYSQL.getPassword(),
-                "--spring.datasource.hikari.maximum-pool-size=3",
                 "--server.port=0",
                 "--spring.main.banner-mode=off",
                 "--spring.cloud.config.enabled=false",
                 "--spring.cloud.config.import-check.enabled=false",
                 "--eureka.client.enabled=false"));
         args.addAll(List.of(extra));
+        // repeating an argument would join both values, so the default is added only when the test gives none
+        if (args.stream().noneMatch(a -> a.startsWith("--spring.datasource.hikari.maximum-pool-size="))) {
+            args.add("--spring.datasource.hikari.maximum-pool-size=3");
+        }
         return new SpringApplicationBuilder(UserServiceApplication.class).run(args.toArray(new String[0]));
     }
 

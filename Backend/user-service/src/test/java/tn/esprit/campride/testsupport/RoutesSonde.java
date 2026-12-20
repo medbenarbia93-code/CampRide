@@ -2,7 +2,6 @@ package tn.esprit.campride.testsupport;
 
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -11,13 +10,13 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tn.esprit.campride.user.security.Autorisations;
-import tn.esprit.campride.user.security.IdentiteUtilisateur;
 
 import java.util.Map;
 
 /**
- * Test-only handlers behind the real filter chain: reaching one means the request was authorized. Imported by the
- * security tests only; it is outside the application's base package.
+ * Test-only handlers behind the real filter chain, for the routes that have no production controller yet: reaching
+ * one means the request was authorized. Imported by the security tests only; it is outside the application's base
+ * package.
  */
 @RestController
 public class RoutesSonde {
@@ -26,11 +25,6 @@ public class RoutesSonde {
 
     public RoutesSonde(Autorisations acces) {
         this.acces = acces;
-    }
-
-    @PostMapping("/api/utilisateurs")
-    public IdentiteUtilisateur inscription(JwtAuthenticationToken authentication) {
-        return IdentiteUtilisateur.depuis(authentication.getToken());
     }
 
     @GetMapping("/api/utilisateurs/{subject}")

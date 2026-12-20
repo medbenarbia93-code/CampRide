@@ -72,6 +72,35 @@ Erreurs : corps JSON et en-tête `WWW-Authenticate` standard (RFC 6750 : `invali
 
 **À garantir dans le realm** : `campride-web` est un client public sans compte de service ; les deux clients ajoutent `user-service` à `aud`.
 
+## Inscription : `POST /api/utilisateurs`
+
+À appeler après la connexion Keycloak, avec le jeton d'une personne (`campride-web`). Le sujet, l'email, `given_name` et `family_name` viennent **uniquement du jeton**. Le profil créé est `ACTIF` avec le seul rôle `MEMBRE`, quels que soient les rôles du jeton. Aucun mot de passe n'est stocké.
+
+Corps facultatif, avec le seul champ accepté :
+```json
+{ "telephone": "+216 20 000 000" }
+```
+50 caractères au maximum : chiffres, espaces, `. - ( )` et un `+` initial ; vide = absent. Tout autre champ (`id`, `email`, `roles`, `statut`…) est refusé en 400.
+
+Réponse 201, avec `Location: /api/utilisateurs/{keycloakSubject}` :
+```json
+{ "keycloakSubject": "…", "prenom": "Amal", "nom": "Ben Salah", "email": "amal@example.tn",
+  "telephone": "+216 20 000 000", "statut": "ACTIF", "roles": ["MEMBRE"] }
+```
+L'identifiant interne `utilisateur.id` n'est jamais exposé.
+
+| Code | Cas |
+|---|---|
+| 201 | profil créé |
+| 400 | corps invalide ou champ non accepté ; `email`, `given_name` ou `family_name` absent, vide ou trop long (255 / 100 / 100), cité dans `details` |
+| 401 | jeton absent ou invalide |
+| 403 | appelant machine ou autre client ; `email_verified` différent de `true` |
+| 409 | un profil existe déjà pour ce sujet **ou** cet email (comparaison sans casse ni accents) |
+| 415 | corps non JSON |
+| 503 | conflit de verrou en base : réessayer |
+
+Profil et rôle sont écrits dans une seule transaction. Les contraintes d'unicité de la base tranchent les inscriptions simultanées.
+
 ## Tests
 
 ```bash
@@ -79,4 +108,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : persistance et fondation de sécurité en place. Les contrôleurs de l'API ne sont pas encore écrits.
+> État : persistance, sécurité et inscription en place. La consultation, la modification, les rôles et le statut ne sont pas encore écrits.

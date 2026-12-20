@@ -25,3 +25,7 @@ spring:
 eureka:
   client:
     enabled: false
+logging:
+  level:
+    # it logs the database's error text, which quotes row values ("Duplicate entry '<email>'")
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
