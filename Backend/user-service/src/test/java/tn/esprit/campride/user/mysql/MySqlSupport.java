@@ -1,5 +1,7 @@
 package tn.esprit.campride.user.mysql;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import java.io.IOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +12,8 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.Flyway;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -162,6 +166,24 @@ final class MySqlSupport {
             args.add("--spring.datasource.hikari.maximum-pool-size=3");
         }
         return new SpringApplicationBuilder(UserServiceApplication.class).run(args.toArray(new String[0]));
+    }
+
+    /**
+     * Returns once MySQL itself reports {@code expected} transactions of {@code database} blocked on the marker row.
+     * MySQL does not signal it, so it is polled; a test's outcome never depends on how long that takes.
+     */
+    static void awaitMarkerWaiters(String database, int expected, List<? extends Future<?>> pending)
+            throws InterruptedException {
+        JdbcTemplate jdbc = jdbc(database);
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
+        while (jdbc.queryForObject("select count(*) from information_schema.innodb_trx t "
+                + "join information_schema.processlist p on p.id = t.trx_mysql_thread_id "
+                + "where t.trx_state = 'LOCK WAIT' and p.db = ? "
+                + "and t.trx_query like '%initialisation_admin%for update'", Long.class, database) < expected) {
+            pending.forEach(task -> assertThat(task.isDone()).as("must wait for the marker lock").isFalse());
+            assertThat(System.nanoTime()).as("lock waiters not seen in time").isLessThan(limit);
+            TimeUnit.MILLISECONDS.sleep(150); // innodb_trx is only refreshed when left alone for 100 ms
+        }
     }
 
     private static String productionConfigLocation() {

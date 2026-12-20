@@ -66,6 +66,7 @@ class MySqlRoleIT {
     /** Two active administrators, added behind the service's back, and one member. */
     @BeforeEach
     void profiles() {
+        jdbc.update("delete from journal_administration");
         jdbc.update("delete from attribution_role");
         jdbc.update("delete from utilisateur");
         jdbc.update("delete from initialisation_admin");
@@ -97,6 +98,12 @@ class MySqlRoleIT {
         return jdbc.queryForObject("select count(*) from attribution_role a join role r on r.id = a.role_id "
                 + "join utilisateur u on u.id = a.utilisateur_id "
                 + "where r.code = 'ADMINISTRATEUR' and u.statut = 'ACTIF'", Long.class);
+    }
+
+    /** "action role" of each journal entry. */
+    private static List<String> journal() {
+        return jdbc.queryForList("select concat(action, ' ', role_code) from journal_administration "
+                + "order by date_action", String.class);
     }
 
     private static boolean consumed() {
@@ -139,13 +146,7 @@ class MySqlRoleIT {
             holder.setAutoCommit(false);
             statement.executeQuery(LOCK_MARKER).close();
             List<CompletableFuture<HttpResponse<String>>> sent = requests.send();
-            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-            while (jdbc.queryForObject("select count(*) from information_schema.innodb_trx "
-                    + "where trx_state = 'LOCK WAIT'", Long.class) < expected) {
-                sent.forEach(r -> assertThat(r).as("every request must wait for the marker").isNotDone());
-                assertThat(System.nanoTime()).isLessThan(limit);
-                Thread.sleep(200);
-            }
+            MySqlSupport.awaitMarkerWaiters(database, expected, sent);
             for (String sql : meanwhile) {
                 assertThat(statement.executeUpdate(sql)).isPositive();
             }
@@ -169,6 +170,7 @@ class MySqlRoleIT {
 
         assertThat(statuses(responses)).containsExactly(204, 403);
         assertThat(activeAdministrators()).isOne();
+        assertThat(journal()).containsExactly("RETRAIT_ROLE ADMINISTRATEUR");
     }
 
     @Test
@@ -178,6 +180,7 @@ class MySqlRoleIT {
 
         assertThat(statuses(responses)).containsExactly(204, 409);
         assertThat(activeAdministrators()).isOne();
+        assertThat(journal()).containsExactly("RETRAIT_ROLE ADMINISTRATEUR");
     }
 
     @Test
@@ -192,6 +195,7 @@ class MySqlRoleIT {
 
         assertThat(statuses(responses)).containsExactly(201, 409, 409, 409, 409, 409);
         assertThat(roles(user)).containsExactly("MEMBRE", "CONDUCTEUR");
+        assertThat(journal()).containsExactly("ATTRIBUTION_ROLE CONDUCTEUR");
     }
 
     @ParameterizedTest
@@ -209,6 +213,7 @@ class MySqlRoleIT {
 
         assertThat(statuses(responses)).containsExactly(403, 403);
         assertThat(roles(user)).containsExactly("MEMBRE", "ORGANISATEUR");
+        assertThat(journal()).isEmpty();
     }
 
     @Test
@@ -239,6 +244,28 @@ class MySqlRoleIT {
 
     @ParameterizedTest
     @ValueSource(strings = {"INSERT", "DELETE"})
+    void aRoleChangeThatCannotBeRecordedIsRolledBack(String operation, CapturedOutput output) {
+        jdbc.execute("CREATE TRIGGER refuse_entry BEFORE INSERT ON journal_administration "
+                + "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'panne simulee'");
+        try {
+            HttpResponse<String> response = operation.equals("INSERT")
+                    ? assign(alice, user, "CONDUCTEUR").join()
+                    : remove(alice, bob, "ADMINISTRATEUR").join();
+
+            assertThat(response.statusCode()).isEqualTo(500);
+            assertThat(response.body()).doesNotContain("panne simulee", "SQL");
+            assertThat(roles(user)).containsExactly("MEMBRE");
+            assertThat(roles(bob)).containsExactly("MEMBRE", "ADMINISTRATEUR");
+            assertThat(consumed()).isFalse();
+            assertThat(journal()).isEmpty();
+            assertThat(output.getAll()).doesNotContain("panne simulee", alice, bob, user);
+        } finally {
+            jdbc.execute("DROP TRIGGER refuse_entry");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INSERT", "DELETE"})
     void aDatabaseFailureRollsEverythingBack(String operation, CapturedOutput output) {
         jdbc.execute("CREATE TRIGGER refuse_change AFTER " + operation + " ON attribution_role "
                 + "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'panne simulee'");
@@ -252,6 +279,7 @@ class MySqlRoleIT {
             assertThat(roles(user)).containsExactly("MEMBRE");
             assertThat(roles(bob)).containsExactly("MEMBRE", "ADMINISTRATEUR");
             assertThat(consumed()).isFalse();
+            assertThat(journal()).isEmpty();
             assertThat(output.getAll()).doesNotContain("panne simulee", alice, bob, user);
         } finally {
             jdbc.execute("DROP TRIGGER refuse_change");

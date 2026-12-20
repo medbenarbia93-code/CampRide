@@ -16,9 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,24 +32,10 @@ import tn.esprit.campride.testsupport.EmetteurDeTest;
 
 /**
  * Status changes over real HTTP on a Flyway-built MySQL schema. To make requests race, a third connection holds the
- * marker row; {@link MarkerProbe} reports each request that has gone as far as asking for it. None can get past
- * until the holder commits, so no timing is involved.
+ * marker row until MySQL reports every request blocked on it.
  */
 @ExtendWith(OutputCaptureExtension.class)
 class MySqlStatusIT {
-
-    /** Told by Hibernate about every statement just before it runs. */
-    public static class MarkerProbe implements StatementInspector {
-        static final Semaphore ASKING = new Semaphore(0);
-
-        @Override
-        public String inspect(String sql) {
-            if (sql.contains("initialisation_admin") && sql.endsWith("for update")) {
-                ASKING.release();
-            }
-            return sql;
-        }
-    }
 
     private static String database;
     private static ConfigurableApplicationContext app;
@@ -68,8 +52,7 @@ class MySqlStatusIT {
         database = MySqlSupport.emptyDatabase();
         app = MySqlSupport.start(database,
                 "--spring.security.oauth2.resourceserver.jwt.issuer-uri=" + EmetteurDeTest.ISSUER,
-                "--spring.datasource.hikari.maximum-pool-size=10",
-                "--spring.jpa.properties.hibernate.session_factory.statement_inspector=" + MarkerProbe.class.getName());
+                "--spring.datasource.hikari.maximum-pool-size=10");
         jdbc = MySqlSupport.jdbc(database);
         racine = "http://127.0.0.1:" + app.getEnvironment().getProperty("local.server.port");
     }
@@ -82,6 +65,7 @@ class MySqlStatusIT {
     /** Two active administrators and one driver. */
     @BeforeEach
     void profiles() {
+        jdbc.update("delete from journal_administration");
         jdbc.update("delete from attribution_role");
         jdbc.update("delete from utilisateur");
         jdbc.update("update initialisation_admin set initialise_le = null");
@@ -109,6 +93,10 @@ class MySqlStatusIT {
     private static List<String> assignments() {
         return jdbc.queryForList("select concat(utilisateur_id, ' ', role_id) from attribution_role order by 1",
                 String.class);
+    }
+
+    private static List<String> journal() {
+        return jdbc.queryForList("select action from journal_administration order by date_action", String.class);
     }
 
     private static long activeAdministrators() {
@@ -148,19 +136,16 @@ class MySqlStatusIT {
     }
 
     /**
-     * Holds the marker, sends the requests, waits for each to ask for it (so each has passed the authorization
-     * filter), runs {@code meanwhile} in the holding transaction, then releases them.
+     * Holds the marker, sends the requests, waits until all of them are blocked on it (so all have passed the
+     * authorization filter), runs {@code meanwhile} in the holding transaction, then releases them.
      */
     private static List<Integer> whileMarkerHeld(Requests requests, String... meanwhile) throws Exception {
         try (Connection holder = MySqlSupport.dataSource(database).getConnection();
              Statement statement = holder.createStatement()) {
             holder.setAutoCommit(false);
             statement.executeQuery("select * from initialisation_admin where id = 1 for update").close();
-            MarkerProbe.ASKING.drainPermits();
             List<CompletableFuture<HttpResponse<String>>> sent = requests.send();
-            assertThat(MarkerProbe.ASKING.tryAcquire(sent.size(), 20, TimeUnit.SECONDS))
-                    .as("every request must reach the marker lock").isTrue();
-            sent.forEach(response -> assertThat(response).isNotDone());
+            MySqlSupport.awaitMarkerWaiters(database, sent.size(), sent);
             for (String sql : meanwhile) {
                 assertThat(statement.executeUpdate(sql)).isPositive();
             }
@@ -187,6 +172,7 @@ class MySqlStatusIT {
         assertThat(change(alice, user, "ACTIF").join().statusCode()).isEqualTo(200);
         assertThat(send("GET", url, machine, null).join().body()).isEqualTo(expected.formatted("ACTIF"));
         assertThat(assignments()).isEqualTo(before);
+        assertThat(journal()).containsExactly("SUSPENSION", "REACTIVATION");
     }
 
     @Test
@@ -196,6 +182,7 @@ class MySqlStatusIT {
                 .containsExactly(200, 403);
 
         assertThat(activeAdministrators()).isOne();
+        assertThat(journal()).containsExactly("SUSPENSION");
     }
 
     @Test
@@ -204,6 +191,7 @@ class MySqlStatusIT {
                 .containsAnyOf(200, 204).contains(403).hasSize(2);
 
         assertThat(activeAdministrators()).isOne();
+        assertThat(journal()).hasSize(1);
     }
 
     /** Bob suspends Alice while giving up his own role: whichever goes second is refused. */
@@ -213,6 +201,7 @@ class MySqlStatusIT {
 
         assertThat(statuses).isIn(List.of(204, 403), List.of(200, 409));
         assertThat(activeAdministrators()).isOne();
+        assertThat(journal()).hasSize(1);
     }
 
     @Test
@@ -222,6 +211,7 @@ class MySqlStatusIT {
                 .containsExactly(200, 200, 200);
 
         assertThat(status(user)).isEqualTo("SUSPENDU");
+        assertThat(journal()).containsExactly("SUSPENSION");
     }
 
     @ParameterizedTest
@@ -237,6 +227,7 @@ class MySqlStatusIT {
 
         assertThat(status(user)).isEqualTo("ACTIF");
         assertThat(status(bob)).isEqualTo("ACTIF");
+        assertThat(journal()).isEmpty();
     }
 
     @Test
@@ -251,9 +242,30 @@ class MySqlStatusIT {
             assertThat(status(user)).isEqualTo("ACTIF");
             assertThat(jdbc.queryForObject("select initialise_le is null from initialisation_admin", Boolean.class))
                     .isTrue();
+            assertThat(journal()).isEmpty();
             assertThat(output.getAll()).doesNotContain("panne simulee", alice, user);
         } finally {
             jdbc.execute("DROP TRIGGER refuse_status");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SUSPENDU", "ACTIF"})
+    void aStatusChangeThatCannotBeRecordedIsRolledBack(String wanted, CapturedOutput output) {
+        String current = wanted.equals("ACTIF") ? "SUSPENDU" : "ACTIF";
+        jdbc.update("update utilisateur set statut = ? where keycloak_subject = ?", current, user);
+        jdbc.execute("CREATE TRIGGER refuse_entry BEFORE INSERT ON journal_administration "
+                + "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'panne simulee'");
+        try {
+            HttpResponse<String> response = change(alice, user, wanted).join();
+
+            assertThat(response.statusCode()).isEqualTo(500);
+            assertThat(response.body()).doesNotContain("panne simulee", "SQL");
+            assertThat(status(user)).isEqualTo(current);
+            assertThat(journal()).isEmpty();
+            assertThat(output.getAll()).doesNotContain("panne simulee", alice, user);
+        } finally {
+            jdbc.execute("DROP TRIGGER refuse_entry");
         }
     }
 }

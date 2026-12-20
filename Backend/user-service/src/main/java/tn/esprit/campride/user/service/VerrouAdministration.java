@@ -62,26 +62,31 @@ public class VerrouAdministration {
         return Etat.FERME;
     }
 
+    /** The two profiles a change involves, both locked. */
+    public record Verrouilles(Utilisateur appelant, Utilisateur cible) {
+    }
+
     /**
      * For a change requested by an administrator: takes the three locks in order and checks the caller's rights as
      * they are now.
      *
-     * @return the target, locked
+     * @return the caller and the target, locked
      * @throws AccessDeniedException      the caller is not (or no longer) an active administrator
      * @throws ProfilIntrouvableException no profile has the target subject
      */
     // neither refusal follows a write: the caller's transaction may commit and keep a bootstrap closure
     @Transactional(propagation = Propagation.MANDATORY,
             noRollbackFor = {AccessDeniedException.class, ProfilIntrouvableException.class})
-    public Utilisateur verrouillerPourAdministration(UUID appelant, UUID cible) {
+    public Verrouilles verrouillerPourAdministration(UUID appelant, UUID cible) {
         if (verrouiller() == Etat.ABSENT) {
             throw new IllegalStateException("The initialisation_admin row is missing: nothing can be changed");
         }
-        utilisateurs.findWithLockByKeycloakSubject(appelant)
+        Utilisateur administrateur = utilisateurs.findWithLockByKeycloakSubject(appelant)
                 .filter(u -> u.getStatut() == StatutUtilisateur.ACTIF)
                 .filter(u -> attributions.existsByUtilisateurKeycloakSubjectAndUtilisateurStatutAndRoleCode(
                         appelant, StatutUtilisateur.ACTIF, CodeRole.ADMINISTRATEUR))
                 .orElseThrow(() -> new AccessDeniedException("Not an active administrator"));
-        return utilisateurs.findWithLockByKeycloakSubject(cible).orElseThrow(ProfilIntrouvableException::new);
+        return new Verrouilles(administrateur,
+                utilisateurs.findWithLockByKeycloakSubject(cible).orElseThrow(ProfilIntrouvableException::new));
     }
 }

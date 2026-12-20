@@ -26,9 +26,9 @@
 
 ## Base de données (Flyway)
 
-Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = les trois tables d'origine de `init.sql`, V2 = codes de rôle manquants, V3 = marqueur `initialisation_admin`). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier une migration déjà appliquée : en ajouter une nouvelle, en précisant moteur et collation de chaque nouvelle table.
+Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = les trois tables d'origine de `init.sql`, V2 = codes de rôle manquants, V3 = marqueur `initialisation_admin`, V4 = `journal_administration`). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier une migration déjà appliquée : en ajouter une nouvelle, en précisant moteur et collation de chaque nouvelle table.
 
-- **Base vide** : V1, V2 puis V3.
+- **Base vide** : V1 à V4, dans l'ordre.
 - **Base déjà gérée par Flyway** : migrations en attente uniquement.
 - **Base non vide sans historique Flyway** (créée par `infra/mysql/init.sql`, donc **tout nouveau volume Docker**) : refusée par défaut, sans aucune modification.
 
@@ -72,13 +72,29 @@ Le marqueur est la ligne unique `initialisation_admin` (`id = 1`, `initialise_le
 Une attribution `ADMINISTRATEUR` existante ferme le marqueur dès qu'elle est **vue** : au démarrage (variable définie ou non) ou lors d'un changement de rôle par l'API, même refusé. Un administrateur ajouté puis retiré **à la main**, sans démarrage ni changement de rôle entre les deux, n'est pas vu.
 
 ### Reprise manuelle
-Si plus personne ne peut administrer (rôle retiré, unique administrateur suspendu ou parti), l'initialisation **n'est pas** un moyen de secours. Un opérateur de la base, après sauvegarde et vérification de l'identité, attribue le rôle directement et en garde la trace :
+À utiliser si plus personne ne peut administrer (compte Keycloak de l'unique administrateur perdu, rôle retiré ou profil suspendu en SQL). L'initialisation **n'est pas** un moyen de secours, et l'API ne permet pas d'en arriver là.
+
+1. Sauvegarder la base et vérifier l'identité de la personne à rétablir. Si elle n'a plus de compte, elle en crée un et s'inscrit (`POST /api/utilisateurs`).
+2. Exécuter en **une transaction**, en prenant d'abord le même verrou que le service :
 ```sql
+START TRANSACTION;
+SELECT * FROM initialisation_admin WHERE id = 1 FOR UPDATE;
+-- si le profil est suspendu
+UPDATE utilisateur SET statut = 'ACTIF' WHERE keycloak_subject = '<sub>';
+-- s'il n'a pas le rôle
 INSERT INTO attribution_role (utilisateur_id, role_id)
 SELECT u.id, r.id FROM utilisateur u, role r
 WHERE u.keycloak_subject = '<sub>' AND u.statut = 'ACTIF' AND r.code = 'ADMINISTRATEUR';
+-- vérifier : ACTIF, avec une ligne ADMINISTRATEUR
+SELECT u.statut, r.code FROM utilisateur u
+JOIN attribution_role a ON a.utilisateur_id = u.id JOIN role r ON r.id = a.role_id
+WHERE u.keycloak_subject = '<sub>';
+COMMIT;  -- ROLLBACK si le résultat n'est pas celui attendu
 ```
-Vérifier qu'une ligne a bien été insérée, puis attribuer le rôle de realm dans Keycloak. Ne pas remettre `initialise_le` à NULL. Si la ligne du marqueur a disparu, le service n'accorde rien et aucun rôle ne peut être changé par l'API (erreur dans le journal). La recréer **déjà consommée** :
+3. Attribuer le rôle de realm `ADMINISTRATEUR` dans Keycloak, puis se reconnecter.
+4. **Consigner l'intervention hors de la base** (qui, quand, pourquoi) : le SQL direct n'apparaît pas dans le journal d'administration, et il ne faut pas y ajouter de lignes à la main.
+
+Ne pas remettre `initialise_le` à NULL. Si la ligne du marqueur a disparu, le service n'accorde rien et aucun rôle ni statut ne peut être changé par l'API (erreur dans le journal applicatif). La recréer **déjà consommée**, avant la transaction ci-dessus :
 ```sql
 INSERT INTO initialisation_admin (id, initialise_le) VALUES (1, UTC_TIMESTAMP());
 ```
@@ -134,8 +150,8 @@ Réponse 200, sans donnée personnelle : `{"keycloakSubject":"…","statut":"SUS
 
 | Code | Cas |
 |---|---|
-| 400 | corps absent, statut inconnu (majuscules exactes) ou autre champ |
-| 401 / 403 | jeton absent ou invalide / pas un administrateur actif, son propre profil, ou `{subject}` qui n'est pas un UUID |
+| 400 | `{subject}` non UUID (pour un administrateur ; 403 sinon), corps absent, statut inconnu (majuscules exactes) ou autre champ |
+| 401 / 403 | jeton absent ou invalide / pas un administrateur actif, ou son propre profil |
 | 404 | profil inconnu (`USER_NOT_FOUND`) |
 | 503 | conflit de verrou : réessayer |
 
@@ -148,7 +164,37 @@ Il reste toujours un administrateur actif : l'appelant en est un, revérifié so
 - la vérification de Carpooling répond 200 avec `SUSPENDU` ;
 - le compte Keycloak n'est **pas** désactivé, les sessions et les jetons restent valides, et aucun service n'est appelé. Un service qui ne vérifie pas le statut auprès de User Service laisse donc agir la personne (chez Carpooling, seules la publication et la modification de trajets le vérifient ; l'annulation non).
 
-Il n'y a pas encore de journal d'audit (qui, quand, pourquoi).
+## Journal d'administration
+
+Table `journal_administration` (V4) : une ligne par changement **réussi**, écrite dans la même transaction que le changement. Si la ligne ne peut pas être écrite, le changement est annulé (500 par l'API ; au démarrage, l'initialisation échoue).
+
+| Colonne | Contenu |
+|---|---|
+| `id` | UUID de la ligne |
+| `date_action` | UTC, fixée par la base |
+| `acteur_id` | `utilisateur.id` de l'administrateur, ou `SYSTEM` pour l'initialisation |
+| `cible_id` | `utilisateur.id` du profil modifié |
+| `action` | `INITIALISATION_ADMINISTRATEUR`, `ATTRIBUTION_ROLE`, `RETRAIT_ROLE`, `SUSPENSION`, `REACTIVATION` |
+| `role_code` | rôle concerné (rôles et initialisation) |
+| `ancien_statut`, `nouveau_statut` | suspension et réactivation |
+
+Aucun jeton, mot de passe, nom, email, téléphone ni corps de requête. **Aucun endpoint** : un opérateur interroge la base.
+```sql
+SELECT date_action, acteur_id, action, role_code, ancien_statut, nouveau_statut
+FROM journal_administration
+WHERE cible_id = (SELECT id FROM utilisateur WHERE keycloak_subject = '<sub>')
+ORDER BY date_action;
+```
+
+### Ce qui n'y figure pas
+Les demandes refusées ; les demandes sans changement (statut déjà en vigueur) ; l'inscription et son rôle `MEMBRE` automatique ; la modification du profil ; la fermeture du marqueur sans attribution ; le SQL direct ; tout ce qui précède V4 (le passé n'est pas reconstitué).
+
+### Limites et exploitation
+- **Ajout seul au niveau applicatif uniquement** : l'application n'a aucune méthode pour modifier ou effacer une ligne, mais quiconque peut écrire dans `user_db` le peut. Aujourd'hui, le compte `campride` d'`infra/mysql/init.sql` a **tous les droits sur toutes les bases** (`GRANT ALL ON *.*`) : hors développement, donner au service un compte limité à `user_db`, sans `UPDATE` ni `DELETE` sur cette table (Flyway aurait alors besoin de son propre compte).
+- **Aucune clé étrangère ni cascade** : les lignes restent si un utilisateur est supprimé ; son identifiant ne se résout alors plus.
+- **Aucune purge** : la table grandit. Définir une durée de conservation ; ces identifiants restent des données personnelles tant que le profil existe.
+- **Restauration d'une sauvegarde** : elle ramène les anciens rôles, statuts et marqueur, et perd les lignes postérieures. Revoir ensuite les administrateurs et les suspensions.
+- **Retour à une version antérieure du service** : ses changements ne seraient pas journalisés.
 
 ## Sécurité (jetons Keycloak)
 
@@ -277,4 +323,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : persistance, sécurité, inscription, consultation, modification, rôles, suspension et initialisation du premier administrateur en place. Le journal d’audit n’est pas encore écrit.
+> État : persistance, sécurité, inscription, consultation, modification, rôles, suspension, initialisation du premier administrateur et journal d’administration en place.

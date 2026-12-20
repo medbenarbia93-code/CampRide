@@ -10,12 +10,14 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tn.esprit.campride.user.entity.AttributionRole;
 import tn.esprit.campride.user.entity.InitialisationAdmin;
+import tn.esprit.campride.user.entity.JournalAdministration;
 import tn.esprit.campride.user.entity.Role;
 import tn.esprit.campride.user.entity.Utilisateur;
 import tn.esprit.campride.user.enums.CodeRole;
 import tn.esprit.campride.user.enums.StatutUtilisateur;
 import tn.esprit.campride.user.repository.AttributionRoleRepository;
 import tn.esprit.campride.user.repository.InitialisationAdminRepository;
+import tn.esprit.campride.user.repository.JournalAdministrationRepository;
 import tn.esprit.campride.user.repository.RoleRepository;
 import tn.esprit.campride.user.repository.UtilisateurRepository;
 import tn.esprit.campride.user.security.Uuids;
@@ -46,12 +48,14 @@ public class InitialisationAdministrateur implements ApplicationRunner {
     private final RoleRepository roles;
     private final AttributionRoleRepository attributions;
     private final VerrouAdministration verrou;
+    private final JournalAdministrationRepository journal;
     private final TransactionTemplate transaction;
 
     public InitialisationAdministrateur(@Value("${user.bootstrap.admin-subject:}") String sujet,
                                         InitialisationAdminRepository initialisations,
                                         UtilisateurRepository utilisateurs, RoleRepository roles,
                                         AttributionRoleRepository attributions, VerrouAdministration verrou,
+                                        JournalAdministrationRepository journal,
                                         PlatformTransactionManager transactions) {
         this.sujet = lire(sujet);
         this.initialisations = initialisations;
@@ -59,6 +63,7 @@ public class InitialisationAdministrateur implements ApplicationRunner {
         this.roles = roles;
         this.attributions = attributions;
         this.verrou = verrou;
+        this.journal = journal;
         this.transaction = new TransactionTemplate(transactions);
     }
 
@@ -137,6 +142,7 @@ public class InitialisationAdministrateur implements ApplicationRunner {
         Role administrateur = roles.findByCode(CodeRole.ADMINISTRATEUR)
                 .orElseThrow(() -> new IllegalStateException("The ADMINISTRATEUR role is missing from user_db"));
         attributions.saveAndFlush(new AttributionRole(profil.get(), administrateur));
+        journal.saveAndFlush(JournalAdministration.initialisationAdministrateur(profil.get().getId()));
         marqueur.get().consommer();
         return Resultat.ACCORDE;
     }

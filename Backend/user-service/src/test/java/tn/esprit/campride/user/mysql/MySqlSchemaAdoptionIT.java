@@ -137,7 +137,8 @@ class MySqlSchemaAdoptionIT {
         new UserMigrationStrategy(true).migrate(MySqlSupport.flyway(database));
 
         assertThat(MySqlSupport.jdbc(database).queryForList(sql)).hasSize(2).isEqualTo(before);
-        assertThat(MySqlSupport.history(database)).containsExactly("1 BASELINE true", "2 SQL true", "3 SQL true");
+        assertThat(MySqlSupport.history(database)).containsExactly("1 BASELINE true", "2 SQL true", "3 SQL true",
+                "4 SQL true");
     }
 
     @Test

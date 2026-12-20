@@ -247,7 +247,9 @@ class StatutTest {
     void anUnknownOrMalformedTarget() throws Exception {
         changer(UNKNOWN, SUSPEND, admin()).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
-        changer("not-a-uuid", SUSPEND, admin()).andExpect(status().isForbidden()); // existing rule
+        changer("not-a-uuid", SUSPEND, admin()).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Identifiant invalide"));
+        changer("not-a-uuid", SUSPEND, membre(OWNER)).andExpect(status().isForbidden());
     }
 
     @Test

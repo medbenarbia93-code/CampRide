@@ -68,10 +68,12 @@ public class Autorisations {
                 .isPresent();
     }
 
-    /** An active administrator acting on somebody else: the target must be a well-formed subject, not their own. */
+    /**
+     * An active administrator acting on somebody else. A malformed subject is nobody's own: the administrator gets
+     * past here and is told it is malformed (400) by the controller, which does nothing with it.
+     */
     public boolean estAdministrateurActifSurAutrui(Authentication authentication, String subject) {
-        return Uuids.parse(subject).isPresent() && !estProprietaire(authentication, subject)
-                && estAdministrateurActif(authentication);
+        return estAdministrateurActif(authentication) && !estProprietaire(authentication, subject);
     }
 
     private Optional<UUID> subjectHumain(Authentication authentication) {

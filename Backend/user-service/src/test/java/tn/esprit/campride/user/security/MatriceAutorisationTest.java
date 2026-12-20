@@ -286,9 +286,14 @@ class MatriceAutorisationTest extends SecurityTestBase {
     @Test
     void anAdministratorCannotChangeTheirOwnStatusHoweverTheSubjectIsWritten() throws Exception {
         String shortForm = "0-0-4000-8000-c"; // UUID.fromString would read it as ADMIN
-        for (String soi : List.of(ADMIN, ADMIN.toUpperCase(), shortForm, "not-a-uuid")) {
-            envoyer(patch("/api/utilisateurs/" + soi + "/statut"), administrateur(ADMIN))
+        for (String soi : List.of(ADMIN, ADMIN.toUpperCase())) {
+            envoyer(statut("/api/utilisateurs/" + soi, "SUSPENDU"), administrateur(ADMIN))
                     .andExpect(status().isForbidden());
+        }
+        // not their subject, nor anyone's: refused as malformed, so it can never be read as theirs
+        for (String malformed : List.of(shortForm, "not-a-uuid")) {
+            envoyer(statut("/api/utilisateurs/" + malformed, "SUSPENDU"), administrateur(ADMIN))
+                    .andExpect(status().isBadRequest());
         }
     }
 

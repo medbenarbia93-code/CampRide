@@ -37,7 +37,8 @@ public class StatutController {
     @Operation(summary = "Suspendre ou reactiver", description = "Administrateur actif seulement, jamais sur son "
             + "propre profil. Repeter le statut actuel reussit sans rien changer.")
     @ApiResponse(responseCode = "200", description = "Statut en vigueur", useReturnTypeSchema = true)
-    @ApiResponse(responseCode = "400", description = "Corps absent, statut inconnu ou champ non accepte")
+    @ApiResponse(responseCode = "400", description = "Sujet qui n'est pas un UUID, corps absent, statut inconnu ou champ "
+            + "non accepte")
     @ApiResponse(responseCode = "401", description = "Jeton absent ou invalide")
     @ApiResponse(responseCode = "403", description = "Pas un administrateur actif, ou son propre profil")
     @ApiResponse(responseCode = "404", description = "Profil inconnu (USER_NOT_FOUND)")

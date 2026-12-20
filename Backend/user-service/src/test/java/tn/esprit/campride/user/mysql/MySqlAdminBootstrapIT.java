@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -62,6 +63,17 @@ class MySqlAdminBootstrapIT {
     private static long administrators(String database) {
         return MySqlSupport.jdbc(database).queryForObject("select count(*) from attribution_role a "
                 + "join role r on r.id = a.role_id where r.code = 'ADMINISTRATEUR'", Long.class);
+    }
+
+    /** "actor target-subject action role" of each journal entry. */
+    private static List<String> journal(String database) {
+        return MySqlSupport.jdbc(database).queryForList("select concat_ws(' ', j.acteur_id, u.keycloak_subject, "
+                + "j.action, j.role_code) from journal_administration j left join utilisateur u on u.id = j.cible_id "
+                + "order by j.date_action", String.class);
+    }
+
+    private static String initialization(String subject) {
+        return "SYSTEM " + subject + " INITIALISATION_ADMINISTRATEUR ADMINISTRATEUR";
     }
 
     private static boolean consumed(String database) {
@@ -125,8 +137,50 @@ class MySqlAdminBootstrapIT {
         assertThat(roles(database, BOB)).containsExactly("MEMBRE");
         assertThat(rows(database, "select * from utilisateur order by id")).isEqualTo(users);
         assertThat(consumed(database)).isTrue();
+        assertThat(journal(database)).containsExactly(initialization(ALICE));
         assertThat(output.getAll()).contains("ADMINISTRATEUR granted to the configured profile")
                 .doesNotContain(ALICE, "@campride.test", "Amal");
+    }
+
+    @Test
+    void anInitializationThatCannotBeRecordedIsRolledBack(CapturedOutput output) {
+        String database = database();
+        profile(database, ALICE, "ACTIF", "MEMBRE");
+        JdbcTemplate jdbc = MySqlSupport.jdbc(database);
+        jdbc.execute("CREATE TRIGGER refuse_entry BEFORE INSERT ON journal_administration "
+                + "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'panne simulee'");
+
+        assertThatThrownBy(() -> start(database, ALICE))
+                .hasStackTraceContaining("Administrator bootstrap failed, nothing was committed");
+
+        assertThat(roles(database, ALICE)).containsExactly("MEMBRE");
+        assertThat(consumed(database)).isFalse();
+        assertThat(journal(database)).isEmpty();
+        assertThat(output.getAll()).doesNotContain("panne simulee", ALICE);
+
+        jdbc.execute("DROP TRIGGER refuse_entry");
+        start(database, ALICE);
+        assertThat(journal(database)).containsExactly(initialization(ALICE));
+    }
+
+    @Test
+    void theMarkerAndJournalDatesAreUtcWhateverTheZoneOfTheJvm() {
+        String database = database();
+        profile(database, ALICE, "ACTIF", "MEMBRE");
+        TimeZone zone = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"));
+            start(database, ALICE);
+        } finally {
+            TimeZone.setDefault(zone);
+        }
+
+        for (String date : List.of("initialise_le from initialisation_admin",
+                "date_action from journal_administration")) {
+            String[] column = date.split(" from ");
+            assertThat(MySqlSupport.jdbc(database).queryForObject("select abs(timestampdiff(second, " + column[0]
+                    + ", utc_timestamp())) from " + column[1], Long.class)).as(date).isLessThan(120);
+        }
     }
 
     @Test
@@ -177,6 +231,7 @@ class MySqlAdminBootstrapIT {
 
         assertThat(rows(database, "select * from attribution_role order by 1, 2")).isEqualTo(assignments);
         assertThat(consumed(database)).isTrue();
+        assertThat(journal(database)).as("nothing was granted").isEmpty();
 
         MySqlSupport.jdbc(database).update("delete a from attribution_role a join role r on r.id = a.role_id "
                 + "where r.code = 'ADMINISTRATEUR'");
@@ -202,6 +257,7 @@ class MySqlAdminBootstrapIT {
         start(database, ALICE);
         start(database, BOB);
         assertThat(administrators(database)).isZero();
+        assertThat(journal(database)).containsExactly(initialization(ALICE));
 
         // even deleting every user leaves the marker consumed: nothing cascades to it
         MySqlSupport.jdbc(database).update("delete from utilisateur");
@@ -236,24 +292,12 @@ class MySqlAdminBootstrapIT {
 
         assertThat(roles(database, ALICE)).containsExactly("MEMBRE");
         assertThat(consumed(database)).isFalse();
+        assertThat(journal(database)).isEmpty();
         assertThat(output.getAll()).doesNotContain("panne simulee", ALICE);
 
         jdbc.execute("DROP TRIGGER refuse_marker");
         start(database, ALICE);
         assertThat(roles(database, ALICE)).containsExactlyInAnyOrder("MEMBRE", "ADMINISTRATEUR");
-    }
-
-    private static void awaitLockWaits(JdbcTemplate jdbc, int expected, CompletableFuture<?>... starting)
-            throws InterruptedException {
-        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
-        while (jdbc.queryForObject("select count(*) from information_schema.innodb_trx "
-                + "where trx_state = 'LOCK WAIT'", Long.class) < expected) {
-            for (CompletableFuture<?> instance : starting) {
-                assertThat(instance).as("an instance must wait for the marker lock").isNotDone();
-            }
-            assertThat(System.nanoTime()).isLessThan(limit);
-            Thread.sleep(200);
-        }
     }
 
     /**
@@ -266,7 +310,6 @@ class MySqlAdminBootstrapIT {
         String database = database();
         profile(database, ALICE, "ACTIF", "MEMBRE");
         profile(database, BOB, "ACTIF", "MEMBRE");
-        JdbcTemplate jdbc = MySqlSupport.jdbc(database);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         List<CompletableFuture<ConfigurableApplicationContext>> instances = new ArrayList<>();
         try (Connection holder = MySqlSupport.dataSource(database).getConnection();
@@ -275,10 +318,10 @@ class MySqlAdminBootstrapIT {
             statement.executeQuery("select * from initialisation_admin where id = 1 for update").close();
 
             instances.add(CompletableFuture.supplyAsync(() -> MySqlSupport.start(database, OPTION + ALICE), pool));
-            awaitLockWaits(jdbc, 1, instances.get(0));
+            MySqlSupport.awaitMarkerWaiters(database, 1, instances);
             instances.add(CompletableFuture.supplyAsync(
                     () -> MySqlSupport.start(database, OPTION + secondSubject), pool));
-            awaitLockWaits(jdbc, 2, instances.get(0), instances.get(1));
+            MySqlSupport.awaitMarkerWaiters(database, 2, instances);
             assertThat(administrators(database)).isZero();
             holder.commit();
 
@@ -292,6 +335,7 @@ class MySqlAdminBootstrapIT {
 
         assertThat(administrators(database)).isOne();
         assertThat(consumed(database)).isTrue();
+        assertThat(journal(database)).containsExactly(initialization(ALICE));
         if (secondSubject.equals(ALICE)) {
             assertThat(roles(database, ALICE)).containsExactlyInAnyOrder("MEMBRE", "ADMINISTRATEUR");
         }
@@ -310,7 +354,7 @@ class MySqlAdminBootstrapIT {
 
         MySqlSupport.start(database).close();
 
-        assertThat(MySqlSupport.history(database)).containsExactly("1 SQL true", "2 SQL true", "3 SQL true");
+        assertThat(MySqlSupport.history(database)).containsExactly("1 SQL true", "2 SQL true", "3 SQL true", "4 SQL true");
         assertThat(rows(database, "select * from utilisateur order by id")).isEqualTo(users);
         assertThat(rows(database, "select * from role order by id")).isEqualTo(roles);
         assertThat(rows(database, "select * from attribution_role order by 1, 2")).isEqualTo(assignments);

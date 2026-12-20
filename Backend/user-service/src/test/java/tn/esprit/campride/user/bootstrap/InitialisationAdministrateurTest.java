@@ -12,6 +12,7 @@ import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.transaction.PlatformTransactionManager;
 import tn.esprit.campride.user.repository.AttributionRoleRepository;
 import tn.esprit.campride.user.repository.InitialisationAdminRepository;
+import tn.esprit.campride.user.repository.JournalAdministrationRepository;
 import tn.esprit.campride.user.repository.RoleRepository;
 import tn.esprit.campride.user.repository.UtilisateurRepository;
 import tn.esprit.campride.user.service.VerrouAdministration;
@@ -23,11 +24,12 @@ class InitialisationAdministrateurTest {
     private final UtilisateurRepository utilisateurs = mock(UtilisateurRepository.class);
     private final RoleRepository roles = mock(RoleRepository.class);
     private final AttributionRoleRepository attributions = mock(AttributionRoleRepository.class);
+    private final JournalAdministrationRepository journal = mock(JournalAdministrationRepository.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
 
     private InitialisationAdministrateur avec(String subject) {
         return new InitialisationAdministrateur(subject, initialisations, utilisateurs, roles, attributions,
-                new VerrouAdministration(initialisations, utilisateurs, attributions), transactions);
+                new VerrouAdministration(initialisations, utilisateurs, attributions), journal, transactions);
     }
 
     @Test
@@ -35,7 +37,7 @@ class InitialisationAdministrateurTest {
         avec("").run(new DefaultApplicationArguments());
 
         verify(initialisations).findWithLockById(1); // only to close a pending marker
-        verifyNoInteractions(utilisateurs, roles, attributions);
+        verifyNoInteractions(utilisateurs, roles, attributions, journal);
     }
 
     @ParameterizedTest
