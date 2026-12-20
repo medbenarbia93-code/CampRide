@@ -55,7 +55,7 @@ public class RoleService {
     @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = {AccessDeniedException.class,
             ProfilIntrouvableException.class, AttributionDejaExistanteException.class})
     public RolesResponseDTO attribuer(UUID appelant, UUID cible, CodeRole code) {
-        Utilisateur utilisateur = verrouiller(appelant, cible);
+        Utilisateur utilisateur = verrou.verrouillerPourAdministration(appelant, cible);
         Role role = role(code);
         if (attributions.existsById(new AttributionRoleId(utilisateur.getId(), role.getId()))) {
             throw new AttributionDejaExistanteException();
@@ -67,7 +67,7 @@ public class RoleService {
     @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = {AccessDeniedException.class,
             ProfilIntrouvableException.class, AttributionIntrouvableException.class, RegleDeRoleException.class})
     public void retirer(UUID appelant, UUID cible, CodeRole code) {
-        Utilisateur utilisateur = verrouiller(appelant, cible);
+        Utilisateur utilisateur = verrou.verrouillerPourAdministration(appelant, cible);
         if (code == CodeRole.MEMBRE) {
             throw new RegleDeRoleException("Le role MEMBRE ne peut pas etre retire");
         }
@@ -81,19 +81,6 @@ public class RoleService {
         }
         attributions.delete(attribution);
         attributions.flush();
-    }
-
-    /** Lock order: marker, caller, target. Then the caller's rights, as they are now. */
-    private Utilisateur verrouiller(UUID appelant, UUID cible) {
-        if (verrou.verrouiller() == VerrouAdministration.Etat.ABSENT) {
-            throw new IllegalStateException("The initialisation_admin row is missing: roles cannot be changed");
-        }
-        utilisateurs.findWithLockByKeycloakSubject(appelant)
-                .filter(u -> u.getStatut() == StatutUtilisateur.ACTIF)
-                .filter(u -> attributions.existsByUtilisateurKeycloakSubjectAndUtilisateurStatutAndRoleCode(
-                        appelant, StatutUtilisateur.ACTIF, CodeRole.ADMINISTRATEUR))
-                .orElseThrow(() -> new AccessDeniedException("Not an active administrator"));
-        return utilisateurs.findWithLockByKeycloakSubject(cible).orElseThrow(ProfilIntrouvableException::new);
     }
 
     private Role role(CodeRole code) {

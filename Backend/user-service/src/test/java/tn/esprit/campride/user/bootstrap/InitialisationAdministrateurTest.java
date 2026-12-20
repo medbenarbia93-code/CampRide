@@ -27,7 +27,7 @@ class InitialisationAdministrateurTest {
 
     private InitialisationAdministrateur avec(String subject) {
         return new InitialisationAdministrateur(subject, initialisations, utilisateurs, roles, attributions,
-                new VerrouAdministration(initialisations, attributions), transactions);
+                new VerrouAdministration(initialisations, utilisateurs, attributions), transactions);
     }
 
     @Test

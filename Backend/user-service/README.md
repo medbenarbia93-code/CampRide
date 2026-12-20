@@ -14,7 +14,7 @@
 | GET | `/api/utilisateurs/{id}/roles` | Consulter les rôles | 200, 400, 401, 403, 404 |
 | POST | `/api/utilisateurs/{id}/roles` | Attribuer un rôle (ADMIN) | 201, 400, 401, 403, 404, 409 |
 | DELETE | `/api/utilisateurs/{id}/roles/{code}` | Retirer un rôle (ADMIN) | 204, 400, 401, 403, 404, 409 |
-| PATCH | `/api/utilisateurs/{id}/statut` | Suspendre ou réactiver (ADMIN) | 200, 403, 404 |
+| PATCH | `/api/utilisateurs/{id}/statut` | Suspendre ou réactiver (ADMIN) | 200, 400, 401, 403, 404 |
 
 ## Interactions
 
@@ -110,8 +110,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 Les autres attributions ne sont jamais touchées. Un utilisateur suspendu peut recevoir ou perdre un rôle. Un administrateur peut retirer son propre rôle s'il en reste un autre actif.
 
-### Concurrence (à respecter aussi pour le statut)
-Tout ce qui change qui est administrateur passe par `VerrouAdministration` : la ligne `initialisation_admin` est verrouillée en premier, puis le profil de l'appelant, puis celui de la cible, puis l'écriture, en `READ COMMITTED`. Sans cette ligne, aucun rôle ne peut être changé (500). Les modifications faites directement en SQL échappent à ces protections.
+### Concurrence (rôles et statut)
+Tout ce qui change qui est administrateur passe par `VerrouAdministration` : la ligne `initialisation_admin` est verrouillée en premier, puis le profil de l'appelant, puis celui de la cible, puis l'écriture, en `READ COMMITTED`. Sans cette ligne, aucun rôle ni statut ne peut être changé (500). Les modifications faites directement en SQL échappent à ces protections.
 
 ### Effets hors de `user_db`
 `user_db` fait foi ; **rien n'est envoyé à Keycloak** (pas d'API d'administration, pas de synchronisation automatique).
@@ -120,6 +120,35 @@ Tout ce qui change qui est administrateur passe par `VerrouAdministration` : la 
 - Retrait de `CONDUCTEUR` : Carpooling n'est **pas** appelé. Sa vérification à distance refuse dès lors la publication et la modification de trajets (403), mais les trajets déjà publiés restent en ligne. L'annulation d'un trajet n'exige que le rôle du jeton : une fois le rôle retiré de Keycloak, le conducteur ne peut plus annuler ses trajets. Annulez-les **avant** la synchronisation.
 
 La documentation OpenAPI est sur `/swagger-ui/index.html` (`/v3/api-docs`).
+
+## Statut : `PATCH /api/utilisateurs/{subject}/statut`
+
+Administrateur actif (jeton **et** `user_db`), jamais sur son propre profil. Corps : `{"statut":"SUSPENDU"}` ou `{"statut":"ACTIF"}`, et aucun autre champ.
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"statut":"SUSPENDU"}' http://localhost:8081/api/utilisateurs/$SUBJECT/statut
+```
+
+Réponse 200, sans donnée personnelle : `{"keycloakSubject":"…","statut":"SUSPENDU","roles":["MEMBRE","CONDUCTEUR"]}`. Répéter le statut actuel réussit sans rien changer.
+
+| Code | Cas |
+|---|---|
+| 400 | corps absent, statut inconnu (majuscules exactes) ou autre champ |
+| 401 / 403 | jeton absent ou invalide / pas un administrateur actif, son propre profil, ou `{subject}` qui n'est pas un UUID |
+| 404 | profil inconnu (`USER_NOT_FOUND`) |
+| 503 | conflit de verrou : réessayer |
+
+Il reste toujours un administrateur actif : l'appelant en est un, revérifié sous verrou, et ne peut pas se viser.
+
+**Effet d'une suspension** (dans CampRide seulement) :
+- les rôles sont conservés ; la réactivation rend les accès qu'ils donnent ;
+- la personne consulte encore son profil et ses rôles, mais ne modifie plus son profil ;
+- un administrateur suspendu perd ses droits d'administrateur ici, immédiatement ;
+- la vérification de Carpooling répond 200 avec `SUSPENDU` ;
+- le compte Keycloak n'est **pas** désactivé, les sessions et les jetons restent valides, et aucun service n'est appelé. Un service qui ne vérifie pas le statut auprès de User Service laisse donc agir la personne (chez Carpooling, seules la publication et la modification de trajets le vérifient ; l'annulation non).
+
+Il n'y a pas encore de journal d'audit (qui, quand, pourquoi).
 
 ## Sécurité (jetons Keycloak)
 
@@ -248,4 +277,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : persistance, sécurité, inscription, consultation, modification, rôles et initialisation du premier administrateur en place. La suspension de compte (statut) n’est pas encore écrite.
+> État : persistance, sécurité, inscription, consultation, modification, rôles, suspension et initialisation du premier administrateur en place. Le journal d’audit n’est pas encore écrit.

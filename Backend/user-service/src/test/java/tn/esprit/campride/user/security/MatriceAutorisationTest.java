@@ -100,6 +100,11 @@ class MatriceAutorisationTest extends SecurityTestBase {
         return patch(cible).contentType(MediaType.APPLICATION_JSON).content("{}");
     }
 
+    private static MockHttpServletRequestBuilder statut(String cible, String statut) {
+        return patch(cible + "/statut").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"statut\":\"" + statut + "\"}");
+    }
+
     private record Ligne(String nom, java.util.function.Supplier<MockHttpServletRequestBuilder> requete,
                          int... attendus) {
     }
@@ -128,7 +133,7 @@ class MatriceAutorisationTest extends SecurityTestBase {
                         .content("{\"code\":\"CONDUCTEUR\"}"),            401, 403, 403, 201, 403, 403, 403, 403),
                 new Ligne("remove role", () -> delete(cible + "/roles/CONDUCTEUR"),
                                                                             401, 403, 403, 204, 403, 403, 403, 403),
-                new Ligne("change status", () -> patch(cible + "/statut"),  401, 403, 403, 200, 403, 403, 403, 403),
+                new Ligne("change status", () -> statut(cible, "SUSPENDU"), 401, 403, 403, 200, 403, 403, 403, 403),
                 new Ligne("unlisted method", () -> put(cible),              401, 403, 403, 403, 403, 403, 403, 403),
                 new Ligne("unlisted list", () -> get("/api/utilisateurs"),  401, 403, 403, 403, 403, 403, 403, 403),
                 new Ligne("unlisted path", () -> get("/api/interne"),       401, 403, 403, 403, 403, 403, 403, 403),
@@ -290,13 +295,13 @@ class MatriceAutorisationTest extends SecurityTestBase {
     @Test
     void losingTheRoleInUserDbTakesEffectWhileTheTokenStillCarriesIt() throws Exception {
         String token = administrateur(ADMIN);
-        String requete = "/api/utilisateurs/" + PROPRIETAIRE + "/statut";
-        envoyer(patch(requete), token).andExpect(status().isOk());
+        String cible = "/api/utilisateurs/" + PROPRIETAIRE;
+        envoyer(statut(cible, "ACTIF"), token).andExpect(status().isOk());
 
         attributions.deleteById(new AttributionRoleId(admin.getId(), role(CodeRole.ADMINISTRATEUR).getId()));
         attributions.flush();
 
-        envoyer(patch(requete), token).andExpect(status().isForbidden());
+        envoyer(statut(cible, "ACTIF"), token).andExpect(status().isForbidden());
     }
 
     @Test
