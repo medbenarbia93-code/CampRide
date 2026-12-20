@@ -136,7 +136,8 @@ class MySqlSeatLockTimeoutIT {
             int max = 0;
             while (max < n && System.nanoTime() < deadline) {
                 max = Math.max(max, e.lockWaiters());
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+                // innodb_trx is only refreshed when not read for 0.1 s (see ConcurrencyEnv.awaitLockWaiters)
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(150));
             }
             return max;
         };

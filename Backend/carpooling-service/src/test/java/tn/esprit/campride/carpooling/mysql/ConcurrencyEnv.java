@@ -153,12 +153,13 @@ final class ConcurrencyEnv implements AutoCloseable {
 
     /** Waits (bounded, polling InnoDB's own wait list) until n transactions are blocked on a row lock. */
     boolean awaitLockWaiters(int n, int seconds) {
+        // MySQL refreshes innodb_trx only if it was not read for 0.1 s: polling faster can stay stale until timeout
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         while (System.nanoTime() < deadline) {
             if (lockWaiters() >= n) {
                 return true;
             }
-            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(150));
         }
         return lockWaiters() >= n;
     }
