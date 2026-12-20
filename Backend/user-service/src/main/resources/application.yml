@@ -36,6 +36,9 @@ eureka:
     service-url:
       defaultZone: http://localhost:8761/eureka
 user:
+  bootstrap:
+    # Opt-in, one-time initialization of the first administrator; see README.md. Empty = disabled.
+    admin-subject: ${USER_BOOTSTRAP_ADMIN_SUBJECT:}
   security:
     frontend-client-id: ${USER_FRONTEND_CLIENT_ID:campride-web}   # azp of tokens that act for a person
     driver-verification-client-id: ${USER_DRIVER_VERIFICATION_CLIENT_ID:carpooling-user-reader}

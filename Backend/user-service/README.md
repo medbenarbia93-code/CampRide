@@ -25,9 +25,9 @@
 
 ## Base de données (Flyway)
 
-Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = les trois tables d'origine de `init.sql`, V2 = codes de rôle manquants). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier une migration déjà appliquée : en ajouter une nouvelle, en précisant moteur et collation de chaque nouvelle table.
+Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = les trois tables d'origine de `init.sql`, V2 = codes de rôle manquants, V3 = marqueur `initialisation_admin`). Il s'exécute **avant** JPA ; Hibernate est en `ddl-auto=validate` (il vérifie, ne modifie jamais). `baseline-on-migrate=false` et `clean` est désactivé. Ne jamais modifier une migration déjà appliquée : en ajouter une nouvelle, en précisant moteur et collation de chaque nouvelle table.
 
-- **Base vide** : V1 puis V2.
+- **Base vide** : V1, V2 puis V3.
 - **Base déjà gérée par Flyway** : migrations en attente uniquement.
 - **Base non vide sans historique Flyway** (créée par `infra/mysql/init.sql`, donc **tout nouveau volume Docker**) : refusée par défaut, sans aucune modification.
 
@@ -37,6 +37,47 @@ Flyway gère le schéma de `user_db` (`src/main/resources/db/migration` : V1 = l
 3. Après le démarrage réussi, retirer la variable.
 
 L'adoption est refusée, sans rien écrire, si le schéma diffère de celui d'`init.sql` (tables, colonnes, types, valeurs par défaut, collation, index, clés étrangères, moteur, contraintes, triggers) ou si les données sont illisibles par le service : sujet Keycloak ou identifiant qui n'est pas un UUID canonique en minuscules, valeur d'énumération invalide, identifiant de rôle réservé par V2 déjà pris, attribution de rôle qui référence un utilisateur ou un rôle inexistant. Rien n'est jamais supprimé ni réparé automatiquement.
+
+## Premier administrateur
+
+Initialisation **volontaire, unique dans la vie de la base**, faite au démarrage après les migrations. Aucun endpoint, aucun identifiant en dur, aucun appel à l'API d'administration de Keycloak, aucun utilisateur créé.
+
+### Procédure
+1. La future personne administratrice se connecte et s'inscrit (`POST /api/utilisateurs`).
+2. Relever son sujet Keycloak (`sub`, visible dans la console Keycloak), et vérifier qu'il s'agit bien d'elle.
+3. Démarrer (ou redémarrer) le service avec :
+   ```bash
+   USER_BOOTSTRAP_ADMIN_SUBJECT=00000000-0000-4000-8000-000000000001
+   ```
+   UUID **canonique en minuscules** (toute autre valeur empêche le démarrage).
+4. Vérifier le journal : `ADMINISTRATEUR granted to the configured profile`.
+5. **Attribuer aussi le rôle de realm `ADMINISTRATEUR` dans Keycloak**, puis se reconnecter. Les droits d'administration exigent le rôle dans le jeton **et** dans `user_db` : l'initialisation n'écrit que dans `user_db`.
+6. Retirer la variable.
+
+Le rôle s'ajoute aux rôles existants.
+
+### Comportement
+| Situation au démarrage | Effet |
+|---|---|
+| variable absente ou vide | rien (la base n'est pas touchée) |
+| une attribution `ADMINISTRATEUR` existe déjà, même sur un profil suspendu | aucun rôle accordé, initialisation **consommée** |
+| sujet sans profil, ou profil non `ACTIF` | rien ; le service démarre, réessayer au prochain démarrage |
+| sujet avec un profil `ACTIF` | rôle accordé, initialisation consommée |
+| initialisation déjà consommée | rien, pour toujours, même si le rôle a été retiré ou les utilisateurs supprimés |
+| erreur en base | tout est annulé et le démarrage échoue |
+
+Le marqueur est la ligne unique `initialisation_admin` (`id = 1`, `initialise_le` NULL tant que rien n'est consommé). Elle est verrouillée avant toute vérification : plusieurs instances qui démarrent ensemble n'accordent le rôle qu'une fois.
+
+Tant que la variable n'a jamais été définie, le marqueur reste en attente, même si un administrateur a été ajouté à la main.
+
+### Reprise manuelle
+Si plus personne ne peut administrer (rôle retiré, unique administrateur suspendu ou parti), l'initialisation **n'est pas** un moyen de secours. Un opérateur de la base, après sauvegarde et vérification de l'identité, attribue le rôle directement et en garde la trace :
+```sql
+INSERT INTO attribution_role (utilisateur_id, role_id)
+SELECT u.id, r.id FROM utilisateur u, role r
+WHERE u.keycloak_subject = '<sub>' AND u.statut = 'ACTIF' AND r.code = 'ADMINISTRATEUR';
+```
+Vérifier qu'une ligne a bien été insérée, puis attribuer le rôle de realm dans Keycloak. Ne pas remettre `initialise_le` à NULL. Si la ligne du marqueur a disparu, le service n'accorde rien (erreur dans le journal) : procéder de la même façon.
 
 ## Sécurité (jetons Keycloak)
 
@@ -165,4 +206,4 @@ mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 ```
 
-> État : persistance, sécurité, inscription, consultation et modification en place. La gestion des rôles et du statut n’est pas encore écrite.
+> État : persistance, sécurité, inscription, consultation, modification et initialisation du premier administrateur en place. La gestion des rôles et du statut n’est pas encore écrite.

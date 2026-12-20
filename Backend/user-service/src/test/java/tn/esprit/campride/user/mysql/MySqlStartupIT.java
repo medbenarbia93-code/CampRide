@@ -24,8 +24,8 @@ import tn.esprit.campride.user.repository.UtilisateurRepository;
 class MySqlStartupIT {
 
     private static final String ADOPT = "--user.migration.legacy-baseline=true";
-    private static final List<String> FRESH = List.of("1 SQL true", "2 SQL true");
-    private static final List<String> ADOPTED = List.of("1 BASELINE true", "2 SQL true");
+    private static final List<String> FRESH = List.of("1 SQL true", "2 SQL true", "3 SQL true");
+    private static final List<String> ADOPTED = List.of("1 BASELINE true", "2 SQL true", "3 SQL true");
 
     private static final UUID USER_ID = UUID.fromString("11111111-1111-4111-8111-111111111111");
     private static final UUID SUBJECT = UUID.fromString("00000000-0000-4000-8000-000000000002");

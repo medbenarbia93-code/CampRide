@@ -15,6 +15,8 @@ public interface AttributionRoleRepository extends JpaRepository<AttributionRole
     @EntityGraph(attributePaths = "role")
     List<AttributionRole> findByIdUtilisateurId(UUID utilisateurId);
 
+    boolean existsByRoleCode(CodeRole code);
+
     boolean existsByUtilisateurKeycloakSubjectAndUtilisateurStatutAndRoleCode(
             UUID keycloakSubject, StatutUtilisateur statut, CodeRole code);
 }
