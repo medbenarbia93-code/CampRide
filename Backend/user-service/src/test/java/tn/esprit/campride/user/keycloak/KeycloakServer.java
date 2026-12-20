@@ -1,0 +1,255 @@
+package tn.esprit.campride.user.keycloak;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.images.builder.Transferable;
+
+/**
+ * A disposable Keycloak holding the test-only realm, on a dynamic port and with no administrator account. The user
+ * password and the client secret are generated per run and substituted into the realm in memory: they are never
+ * written to disk, and neither they nor any token are ever put in a message.
+ */
+final class KeycloakServer implements AutoCloseable {
+
+    static final String WEB = "campride-web";
+    static final String OTHER_WEB = "test-other-web";
+    static final String READER = "carpooling-user-reader";
+    static final String VERIFICATION_SCOPE = "users.driver-verification.read";
+    private static final String REDIRECT = "http://localhost:4200/callback";
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Pattern LOGIN_FORM = Pattern.compile("<form[^>]*id=\"kc-form-login\"[^>]*action=\"([^\"]+)\"");
+
+    private final String userPassword = random();
+    private final String readerSecret = random();
+    private final List<String> issued = new CopyOnWriteArrayList<>();
+    private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(10)).build(); // redirects are never followed
+    private final GenericContainer<?> container;
+
+    KeycloakServer() {
+        String realm = read("/keycloak/campride-test-realm.json")
+                .replace("__USER_PASSWORD__", userPassword)
+                .replace("__READER_SECRET__", readerSecret);
+        container = new GenericContainer<>("quay.io/keycloak/keycloak:25.0") // the image of docker-compose.yml
+                .withCommand("start-dev", "--import-realm")
+                .withEnv("JAVA_OPTS_APPEND", "-Xmx512m")
+                .withCopyToContainer(Transferable.of(realm.getBytes(StandardCharsets.UTF_8), 0644),
+                        "/opt/keycloak/data/import/campride-realm.json")
+                .withExposedPorts(8080)
+                .waitingFor(Wait.forHttp("/realms/campride/.well-known/openid-configuration").forPort(8080)
+                        .withStartupTimeout(Duration.ofMinutes(4)));
+        container.start();
+    }
+
+    String issuer() {
+        return issuer(container.getHost());
+    }
+
+    /** Keycloak derives the issuer from the request's host: same realm and keys, another {@code iss}. */
+    String alternateIssuer() {
+        return issuer(container.getHost().equals("127.0.0.1") ? "localhost" : "127.0.0.1");
+    }
+
+    private String issuer(String host) {
+        return "http://" + host + ":" + container.getMappedPort(8080) + "/realms/campride";
+    }
+
+    /** What the token endpoint returned; only {@code error} is ever safe to show. */
+    record Tokens(String access, String id, String error) {
+    }
+
+    /** A person signing in through the authorization code flow with PKCE, as the frontend does. */
+    Tokens signIn(String issuer, String client, String user, String extraScope) {
+        String verifier = random();
+        Map<String, String> query = authorizationRequest(client, extraScope);
+        query.put("code_challenge", challenge(verifier));
+        query.put("code_challenge_method", "S256");
+
+        HttpResponse<String> page = send(HttpRequest.newBuilder(URI.create(
+                issuer + "/protocol/openid-connect/auth?" + encode(query))));
+        if (page.statusCode() == 302) {
+            return new Tokens(null, null, parameter(location(page), "error"));
+        }
+        Matcher form = LOGIN_FORM.matcher(page.body());
+        if (!form.find()) {
+            return new Tokens(null, null, "no_login_form_" + page.statusCode());
+        }
+        // sent back by hand: the cookies are marked Secure, which a cookie manager would withhold over http
+        String cookies = page.headers().allValues("set-cookie").stream()
+                .map(cookie -> cookie.substring(0, cookie.indexOf(';')))
+                .collect(Collectors.joining("; "));
+        HttpResponse<String> login = send(form(form.group(1).replace("&amp;", "&"),
+                Map.of("username", user, "password", userPassword, "credentialId", ""))
+                .header("Cookie", cookies));
+        String location = location(login);
+        if (!location.startsWith(REDIRECT)) {
+            // e.g. a required action Keycloak imposes before it issues anything
+            String action = parameter(location, "execution");
+            return new Tokens(null, null, action != null ? "required_action_" + action
+                    : "login_not_completed_" + login.statusCode());
+        }
+        return tokens(send(form(issuer + "/protocol/openid-connect/token", Map.of("grant_type",
+                "authorization_code", "client_id", client, "code", parameter(location, "code"),
+                "redirect_uri", REDIRECT, "code_verifier", verifier))));
+    }
+
+    String userToken(String user) {
+        return required(signIn(issuer(), WEB, user, null));
+    }
+
+    /** The client-credentials grant as Carpooling sends it (client_secret_basic). */
+    Tokens clientCredentials(String client, String secret, String scope) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("grant_type", "client_credentials");
+        if (scope != null) {
+            fields.put("scope", scope);
+        }
+        String basic = Base64.getEncoder().encodeToString((client + ":" + secret).getBytes(StandardCharsets.UTF_8));
+        return tokens(send(form(issuer() + "/protocol/openid-connect/token", fields)
+                .header("Authorization", "Basic " + basic)));
+    }
+
+    String machineToken(String scope) {
+        return required(clientCredentials(READER, readerSecret, scope));
+    }
+
+    /** The password grant, which the realm must refuse to the frontend client. */
+    Tokens passwordGrant(String client, String user) {
+        return tokens(send(form(issuer() + "/protocol/openid-connect/token",
+                Map.of("grant_type", "password", "client_id", client, "username", user, "password", userPassword))));
+    }
+
+    /** An authorization request without PKCE: the error Keycloak redirects back with. */
+    String errorWithoutPkce(String client) {
+        HttpResponse<String> answer = send(HttpRequest.newBuilder(URI.create(
+                issuer() + "/protocol/openid-connect/auth?" + encode(authorizationRequest(client, null)))));
+        return answer.statusCode() == 302 ? parameter(location(answer), "error") : "answered_" + answer.statusCode();
+    }
+
+    /** Fails, without quoting anything, if a log contains a credential or a token of this run. */
+    void assertNothingLeaked(String log) {
+        List<String> sensitive = new ArrayList<>(issued);
+        sensitive.add(userPassword);
+        sensitive.add(readerSecret);
+        if (sensitive.stream().anyMatch(log::contains)) {
+            throw new AssertionError("A password, secret or token reached the logs");
+        }
+    }
+
+    @Override
+    public void close() {
+        container.stop();
+    }
+
+    private Map<String, String> authorizationRequest(String client, String extraScope) {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("response_type", "code");
+        query.put("client_id", client);
+        query.put("redirect_uri", REDIRECT);
+        query.put("scope", extraScope == null ? "openid" : "openid " + extraScope);
+        query.put("state", random());
+        return query;
+    }
+
+    private Tokens tokens(HttpResponse<String> response) {
+        try {
+            JsonNode body = JSON.readTree(response.body());
+            String access = body.path("access_token").asText(null);
+            String id = body.path("id_token").asText(null);
+            if (access != null) {
+                issued.add(access);
+            }
+            if (id != null) {
+                issued.add(id);
+            }
+            return new Tokens(access, id, body.path("error").asText(null));
+        } catch (IOException e) {
+            throw new IllegalStateException("The token endpoint did not answer JSON: " + response.statusCode());
+        }
+    }
+
+    private static String required(Tokens tokens) {
+        if (tokens.access() == null) {
+            throw new IllegalStateException("No token: " + tokens.error());
+        }
+        return tokens.access();
+    }
+
+    private static HttpRequest.Builder form(String url, Map<String, String> fields) {
+        return HttpRequest.newBuilder(URI.create(url))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(encode(fields)));
+    }
+
+    private static String encode(Map<String, String> fields) {
+        return fields.entrySet().stream()
+                .map(e -> e.getKey() + "=" + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
+    }
+
+    private HttpResponse<String> send(HttpRequest.Builder request) {
+        try {
+            return http.send(request.timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
+        } catch (IOException e) {
+            throw new IllegalStateException("Keycloak request failed: " + e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String location(HttpResponse<String> response) {
+        return response.headers().firstValue("location").orElse("");
+    }
+
+    private static String parameter(String url, String name) {
+        Matcher matcher = Pattern.compile("[?&]" + name + "=([^&#]+)").matcher(url);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static String challenge(String verifier) {
+        try {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String random() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static String read(String resource) {
+        try (var in = KeycloakServer.class.getResourceAsStream(resource)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

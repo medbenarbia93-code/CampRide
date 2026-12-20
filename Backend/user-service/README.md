@@ -321,6 +321,16 @@ Réponse 200 : le profil complet, comme en consultation. 400 : corps absent, inv
 ```bash
 mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
+mvn -Pkeycloak-it test  # ajoute les tests avec un vrai Keycloak 25 jetable (Docker requis)
+mvn -Pmysql-it,keycloak-it test
 ```
+
+### Tests Keycloak (`keycloak-it`)
+`Keycloak*IT` démarre l'application avec son `application.yml` de production face à un Keycloak sur un port dynamique (H2 pour la base). Le realm `src/test/resources/keycloak/campride-test-realm.json` est **réservé aux tests** : mots de passe et secret sont générés à chaque exécution, et il contient des cas négatifs (client `test-other-web`, compte machine avec un rôle administrateur) qu'un realm partagé ne doit pas reprendre.
+
+À savoir pour le futur realm partagé :
+- chaque access token destiné à ce service doit porter l'audience `user-service` (mapper d'audience, sur `campride-web` et `carpooling-user-reader`) ;
+- importer un realm qui déclare **un seul** client scope supprime tous les scopes intégrés de Keycloak (`basic`, `roles`, `email`, `profile`…) : les déclarer aussi ;
+- sans nom d'hôte configuré, Keycloak déduit `iss` de l'adresse appelée : navigateur et services doivent obtenir des jetons avec le même `iss` (`USER_KEYCLOAK_ISSUER_URI`).
 
 > État : persistance, sécurité, inscription, consultation, modification, rôles, suspension, initialisation du premier administrateur et journal d’administration en place.
