@@ -32,6 +32,7 @@ public final class HttpGate implements AutoCloseable {
     });
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private volatile BiConsumer<String, String> before = (method, path) -> { };
+    private volatile java.util.function.BiPredicate<String, String> dropAnswer = (method, path) -> false;
 
     public HttpGate(String upstreamHost, int upstreamPort) throws IOException {
         this.upstreamHost = upstreamHost;
@@ -55,6 +56,14 @@ public final class HttpGate implements AutoCloseable {
     /** Called with the method and the path of each request, before it is forwarded; it may block. */
     public void before(BiConsumer<String, String> hook) {
         this.before = hook;
+    }
+
+    /**
+     * For the requests it accepts, the relay forwards the request, lets Keycloak act, and then closes the connection
+     * without relaying the answer: the client cannot know whether its request had any effect.
+     */
+    public void dropAnswerWhen(java.util.function.BiPredicate<String, String> predicate) {
+        this.dropAnswer = predicate;
     }
 
     private void accept() {
@@ -107,6 +116,10 @@ public final class HttpGate implements AutoCloseable {
             toUpstream.write((String.join("\r\n", forwarded) + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
             toUpstream.write(body);
             toUpstream.flush();
+            if (dropAnswer.test(requestLine[0], requestLine[1])) {
+                upstream.getInputStream().readAllBytes(); // Keycloak has answered; nobody will hear it
+                return;
+            }
             upstream.getInputStream().transferTo(client.getOutputStream());
             client.getOutputStream().flush();
         } catch (IOException | RuntimeException e) {

@@ -131,7 +131,7 @@ Tout ce qui change qui est administrateur passe par `VerrouAdministration` : la 
 
 ### Effets hors de `user_db`
 `user_db` fait foi ; **le service n'envoie rien à Keycloak** (pas d'API d'administration, pas de synchronisation automatique, aucun identifiant privilégié).
-- Un rôle attribué ou retiré n'apparaît dans les jetons qu'après synchronisation (manuelle pour l'instant) **puis** renouvellement du jeton. L'outil `tools/role-sync` sait déjà **comparer** les deux côtés sans rien modifier (voir « Synchronisation des rôles vers Keycloak ») ; aucune commande d'application n'existe encore.
+- Un rôle attribué ou retiré n'apparaît dans les jetons qu'après synchronisation (manuelle pour l'instant) **puis** renouvellement du jeton. L'outil `tools/role-sync` sait déjà **comparer** les deux côtés sans rien modifier (voir « Synchronisation des rôles vers Keycloak ») ; l'ajout (seulement) de `MEMBRE`, `CONDUCTEUR` et `ORGANISATEUR` peut être appliqué par `tools/role-sync` (commande `apply`, voir « Appliquer les ajouts ») ; retraits et administrateurs : étape ultérieure.
 - Ici, le retrait d'`ADMINISTRATEUR` agit immédiatement (les droits sont vérifiés en base). Les services qui ne lisent que le jeton gardent l'ancien rôle jusqu'à son expiration après synchronisation.
 - Retrait de `CONDUCTEUR` : Carpooling n'est **pas** appelé. Sa vérification à distance refuse dès lors la publication et la modification de trajets (403), mais les trajets déjà publiés restent en ligne. L'annulation d'un trajet n'exige que le rôle du jeton : une fois le rôle retiré de Keycloak, le conducteur ne peut plus annuler ses trajets. Annulez-les **avant** la synchronisation.
 
@@ -492,13 +492,13 @@ Le service n'accepte que les jetons dont `iss` est **exactement** `USER_KEYCLOAK
 ### Développement et production
 - Ces comptes, leurs courriels et le mot de passe commun sont fictifs ; en production le realm est géré par l'équipe, avec de vrais comptes, `sslRequired` strict, un nom d'hôte public et des secrets gérés hors du dépôt.
 - Keycloak de développement : `start-dev`, base interne au conteneur (perdue avec lui), HTTP, administrateur local. Pas de haute disponibilité ni de sauvegarde.
-- La synchronisation des rôles entre `user_db` et Keycloak n'écrit pas encore : changer un rôle par l'API ne change pas le jeton ; `tools/role-sync` ne fait que comparer (voir « Synchronisation des rôles vers Keycloak »).
+- La synchronisation des rôles entre `user_db` et Keycloak n'écrit pas encore : changer un rôle par l'API ne change pas le jeton ; `tools/role-sync` compare, et n'ajoute que sur ordre d'un opérateur (voir « Synchronisation des rôles vers Keycloak »).
 - Les rôles et le statut des comptes de développement ne sont pas journalisés (état de départ) ; seule l'initialisation de l'administrateur l'est.
 - Le realm de test des tests automatisés (`src/test/resources/keycloak`) est distinct : il garde des cas négatifs qu'il ne faut pas copier ici.
 
 ## Synchronisation des rôles vers Keycloak
 
-> **Lecture seule pour l'instant.** `tools/role-sync/` compare les rôles de `user_db` (qui fait foi) à ceux de Keycloak et écrit un **plan** ; il ne modifie ni Keycloak ni `user_db`. Il n'y a pas de commande d'application : elle fera l'objet d'une étape ultérieure, avec d'autres identifiants, revus séparément. Le service lui-même n'appelle toujours jamais l'API d'administration de Keycloak.
+> `tools/role-sync/` compare les rôles de `user_db` (qui fait foi) à ceux de Keycloak et écrit un **plan** (`plan`, lecture seule). La commande `apply` n'**ajoute** que `MEMBRE`, `CONDUCTEUR` et `ORGANISATEUR` ; elle ne retire rien, n'attribue jamais `ADMINISTRATEUR` et ne touche ni aux comptes, ni aux mots de passe, ni aux groupes (étape U7D). Elle utilise un client **séparé** de celui du plan, jamais présent dans le service. Le service lui-même n'appelle toujours jamais l'API d'administration de Keycloak.
 
 C'est un outil d'exploitation autonome (JDK 17, un seul fichier `RoleSync.java`), hors du service : Maven ne le compile pas, le `Dockerfile` ne le copie pas, et il ajoute **aucune dépendance de production** (il réutilise Jackson et le pilote MySQL déjà présents dans le `pom.xml`).
 
@@ -565,7 +565,56 @@ Jamais sur la ligne de commande (une option nommée `secret`, `password`, `token
 ### Limites
 - Un rôle de client composite (attribué au compte, ou sous un composite de realm) n'est pas ouvert (il faudrait `view-clients`) : il **bloque les retraits** du compte concerné au lieu d'être deviné ; l'opérateur le vérifie à la main. Sur un realm dont le rôle par défaut cache un composite de client, un retrait n'est possible que s'il existe un compte qui prouve que le rôle n'est pas hérité par défaut.
 - Le coût est d'au moins quatre requêtes par profil examiné (deux lectures complètes de Keycloak, davantage pour expliquer un rôle hérité).
-- Le plan est un constat à un instant : ne l'appliquez pas sans le recontrôler (étape ultérieure).
+- Le plan est un constat à un instant : `apply` le **recalcule** entièrement avant d'écrire (voir ci-dessous) et refuse un plan de plus de 10 minutes.
+
+### Appliquer les ajouts (`apply`, U7C.2)
+
+`apply` ne fait **qu'une chose** : `POST /admin/realms/{realm}/users/{id}/role-mappings/realm` avec **un** rôle parmi `MEMBRE`, `CONDUCTEUR`, `ORGANISATEUR` (identifiant **et** nom pris dans le plan). Il n'existe dans l'outil ni `DELETE`, ni `PUT`, ni autre route d'écriture (un test lit le source). Tout le reste du plan est **rapporté et laissé** : ajouts d'`ADMINISTRATEUR` (`DEFERRED_ADMINISTRATOR`), retraits de tout rôle (`DEFERRED_REMOVAL`), comptes, mots de passe, groupes, composites.
+
+```bash
+# 1. plan (client de lecture), puis relecture humaine du plan
+tools/role-sync/rolesync.sh plan --keycloak-url http://localhost:8180 --realm campride \
+  --expect-issuer http://localhost:8180/realms/campride --expect-database user_db_dev --out /chemin/plan.json
+# 2. essai à blanc (par défaut) : recalcule tout, n'écrit rien, affiche l'empreinte à approuver
+tools/role-sync/rolesync.sh apply --keycloak-url … --realm campride --expect-issuer … --expect-database user_db_dev --plan /chemin/plan.json
+# 3. exécution : l'empreinte COMPLÈTE du plan relu, le client d'écriture activé par l'exploitant Keycloak
+tools/role-sync/rolesync.sh apply … --plan /chemin/plan.json --execute --approve <empreinte-complète>
+```
+Options : `--execute`, `--approve` (empreinte complète, obligatoire avec `--execute`, refusée sans), `--acknowledge-suspended UUID` (répétable), `--lock-file`, `--audit-dir` (`tools/role-sync/.out/` par défaut). Variables d'écriture, lues **uniquement** avec `--execute` : `ROLESYNC_WRITER_CLIENT_ID`, `ROLESYNC_WRITER_CLIENT_SECRET[_FILE]` (mêmes règles que les autres secrets). Codes : `0` tout appliqué, `2` essai à blanc avec des ajouts en attente, ou exécution terminée mais avec des éléments laissés (suspendus, `DEFERRED_*`), `3` essai à blanc sans ajout mais avec des éléments laissés, `1` arrêt sur un état inattendu (rapport écrit), `4` refus.
+
+**Avant la moindre écriture** (refus, code `4`, plan non consommé) : fichier de plan `0600`, schéma 2, empreinte du plan **recalculée** (`PLAN_MODIFIED` si le fichier a été touché), cible (realm, émetteur, base) identique à celle des options, plan daté de **10 minutes au plus** (`PLAN_EXPIRED`, `PLAN_FROM_THE_FUTURE`), `--approve` égal à l'empreinte complète (`APPROVAL_MISMATCH`), **50 ajouts au plus** (`TOO_MANY_OPERATIONS` : jamais tronqué, réduisez avec `--subject`), plan jamais exécuté (`PLAN_ALREADY_EXECUTED` : un enregistrement `apply-<planId>.started` est créé exclusivement avant la première écriture, à l'abri de toute concurrence), verrous obtenus (`LOCK_HELD`) : verrou de fichier local **et** verrou MySQL `GET_LOCK` (sans privilège ni écriture, session en lecture seule). Puis **recalcul indépendant** : le plan est reconstruit de zéro avec le client de lecture (portée du plan), et l'état, la cible (identifiant du realm, serveur MySQL, version Flyway, identifiants des trois rôles) et les opérations doivent être **identiques** (`PLAN_STALE`, `TARGET_CHANGED`, `ROLE_IDENTITY_CHANGED`). Le jeton du client d'écriture est contrôlé : aucun rôle de client (`WRITER_EXCESS_PRIVILEGES`), aucun rôle métier, aucune audience, durée ≤ 120 s, client différent du client de lecture (`WRITER_IS_READER`).
+
+**Pour chaque ajout**, dans l'ordre du plan : propriété des deux verrous reconfirmée (`LOCK_LOST` : arrêt avant toute écriture suivante), plan non expiré, rôle relu par identifiant (même nom, même identifiant, **non composite** : `ROLE_IDENTITY_CHANGED`, `ROLE_IS_COMPOSITE`), profil relu dans `user_db` (toujours attribué, même statut : `STATE_CHANGED`), compte Keycloak relu (`ACCOUNT_GONE`) ; déjà affecté directement = `ALREADY_PRESENT` ; écriture ; puis **vérification** par le client de lecture : l'affectation directe porte l'identifiant attendu et l'ensemble des rôles métier directs est exactement l'ancien plus celui-là (`VERIFICATION_FAILED` sinon). Une réponse **incertaine** (délai, coupure, 5xx) n'est jamais supposée : l'état est relu ; présent = `ADDED_VERIFIED_AFTER_UNCERTAIN`, absent = une seule répétition (l'ajout est idempotent), puis `UNCERTAIN_RESPONSE`. `403` (`WRITE_FORBIDDEN`), `404`, tout autre statut : arrêt. Au premier arrêt, plus rien n'est tenté (`NOT_ATTEMPTED`) ; reprise = **nouveau plan** (tout est idempotent).
+
+**Profils suspendus** : l'ajout est ignoré (`SKIPPED_SUSPENDED`) sauf `--acknowledge-suspended <UUID>` explicite par compte (un acquittement qui ne sert à rien est refusé). Aucun rôle n'est jamais retiré à cause d'une suspension.
+
+**Rapport d'audit** `apply-<planId>.json` (`0600`, jamais écrasé) : identifiant et empreinte du plan, dates, issue (`COMPLETED`/`STOPPED`, code d'arrêt), et pour chaque opération l'identifiant du compte, le rôle, le résultat et le statut HTTP. Ni jeton, ni secret, ni courriel, ni nom. Les événements d'administration de Keycloak (sans détails) enregistrent chaque écriture avec l'identifiant du client d'écriture.
+
+### Client d'écriture : permissions fines de Keycloak (aperçu), développement uniquement
+Vérifié sur Keycloak 25.0.6 jetable. Les rôles standards ne permettent pas de limiter une écriture : `manage-users` peut attribuer **tout** rôle (`ADMINISTRATEUR` compris), réinitialiser n'importe quel mot de passe et créer ou supprimer des comptes. Il n'y a donc **aucun repli sur `manage-users`**. Le client `campride-role-sync-writer` n'a **aucun** rôle d'administration : sa seule puissance vient des *fine-grained admin permissions* (fonction **aperçu** `admin-fine-grained-authz`, version 1 : non supportée officiellement, et remplacée dans les versions ultérieures de Keycloak), accordées par une politique qui ne désigne que lui : `map-roles` sur les utilisateurs, et `map-role` sur `MEMBRE`, `CONDUCTEUR`, `ORGANISATEUR` uniquement.
+
+> **Approuvé pour des conteneurs jetables et des environnements de développement isolés seulement.** `ProvisionWriter` refuse tout Keycloak qui n'est pas sur la boucle locale ; ne l'appliquez ni à un Keycloak partagé ni au Docker Compose partagé. Aucune autre configuration d'écriture n'est prévue.
+
+| Opération du client d'écriture (vérifiée) | Résultat |
+|---|---|
+| ajouter `MEMBRE`, `CONDUCTEUR`, `ORGANISATEUR` à un compte | 204 |
+| ajouter `ADMINISTRATEUR`, le rôle par défaut, un autre rôle de realm, un rôle de `realm-management` | **403** (refusé par Keycloak) |
+| lire un compte, ses rôles, un rôle, les comptes, les clients, le realm | 403 |
+| créer, modifier, supprimer un compte ; réinitialiser un mot de passe ; groupes ; rôles ; composites | 403 |
+| **retirer** `MEMBRE`/`CONDUCTEUR`/`ORGANISATEUR` | **204** : Keycloak utilise la même permission pour ajouter et retirer ; seul l'outil l'interdit (il n'a aucun code de retrait) |
+
+```bash
+export PROVISION_KC_ADMIN_USER=admin PROVISION_KC_ADMIN_PASSWORD_FILE=…   # administrateur du Keycloak jetable (jamais donné à l'outil de synchronisation)
+tools/role-sync/provision-writer.sh provision --keycloak-url http://localhost:8180 --realm campride \
+  --accept-preview-feature --secret-out /chemin/writer-secret     # crée le client DÉSACTIVÉ ; secret en 0600, jamais affiché
+tools/role-sync/provision-writer.sh verify  …                    # lit la configuration, n'écrit rien
+tools/role-sync/provision-writer.sh enable  …                    # l'exploitant active le client pour UNE exécution approuvée
+tools/role-sync/provision-writer.sh disable …                    # et le désactive aussitôt après
+```
+- Keycloak doit être démarré avec `--features=admin-fine-grained-authz` (variable `KC_FEATURES`) ; sans elle, `provision` s'arrête et les permissions **ne s'appliquent plus** (le client d'écriture reçoit 403 : échec fermé, vérifié par redémarrage du même realm).
+- **Activation sous contrôle de l'exploitant.** Le client est créé désactivé. Désactiver le client est l'interrupteur d'arrêt : un jeton déjà émis cesse de fonctionner immédiatement (401), vérifié ; retirer un rôle, tourner le secret ou révoquer ne l'arrêtent pas. Jetons de 60 s.
+- Le client de lecture `campride-role-sync` est inchangé et sert au plan, à la relecture avant écriture et à la vérification après chaque écriture.
+- `provision` est rejouable (idempotent) et ne retire jamais la permission d'autres politiques ; si `ADMINISTRATEUR` porte la politique de l'écrivain, elle lui est retirée. Les essais d'attribution d'`ADMINISTRATEUR` n'existent que dans les tests, sur des comptes synthétiques d'un conteneur jetable : l'outil ne tente jamais une attribution privilégiée pour « tester » un environnement.
 
 ## Tests
 
@@ -573,7 +622,7 @@ Jamais sur la ligne de commande (une option nommée `secret`, `password`, `token
 mvn test                # H2 uniquement, sans Docker
 mvn -Pmysql-it test     # ajoute les tests MySQL (conteneurs mysql:8.4 jetables, Docker requis)
 mvn -Pkeycloak-it test  # ajoute les tests avec un vrai Keycloak 25 jetable (Docker requis)
-mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble), dont `KeycloakDevEnvironmentIT` et `KeycloakRoleSyncIT` (outil `tools/role-sync` contre Keycloak 25 et MySQL 8.4 jetables)
+mvn -Pmysql-it,keycloak-it test   # ajoute aussi les tests complets (Keycloak et MySQL réels ensemble), dont `KeycloakDevEnvironmentIT`, `KeycloakRoleSyncIT` (outil `tools/role-sync` contre Keycloak 25 et MySQL 8.4 jetables) et `KeycloakRoleSyncApplyIT` (`apply`, client d'écriture à permissions fines, pannes injectées, redémarrage ; Keycloak démarré avec la fonction aperçu)
 ```
 Lancer `mvn clean` en changeant de profils.
 

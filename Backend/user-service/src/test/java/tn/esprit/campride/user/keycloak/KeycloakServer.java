@@ -64,7 +64,7 @@ public final class KeycloakServer implements AutoCloseable {
     private KeycloakServer(String userPassword, String readerSecret, String adminPassword) {
         this(read("/keycloak/campride-test-realm.json").replace("__USER_PASSWORD__", userPassword)
                 .replace("__READER_SECRET__", readerSecret), userPassword, readerSecret, adminPassword, 8080,
-                Map.of());
+                Map.of(), null);
     }
 
     /**
@@ -87,11 +87,33 @@ public final class KeycloakServer implements AutoCloseable {
         }
         return new KeycloakServer(Files.readString(generated.resolve("campride-dev-realm.json")),
                 credentials.get("DEV_USER_PASSWORD"), credentials.get("DEV_READER_SECRET"),
-                credentials.get("KEYCLOAK_ADMIN_PASSWORD"), 8180, env);
+                credentials.get("KEYCLOAK_ADMIN_PASSWORD"), 8180, env, null);
+    }
+
+    /**
+     * The development realm on a server started with preview features (for example admin-fine-grained-authz), its
+     * database kept in {@code data} so that the same realm can be started again, with or without the feature.
+     */
+    public static KeycloakServer developmentWithFeatures(Path generated, String features, Path data) throws IOException {
+        Map<String, String> credentials = new LinkedHashMap<>();
+        for (String file : List.of("credentials.env", "keycloak-admin.env")) {
+            for (String line : Files.readAllLines(generated.resolve(file))) {
+                if (!line.startsWith("#") && line.contains("=")) {
+                    credentials.put(line.substring(0, line.indexOf('=')), line.substring(line.indexOf('=') + 1));
+                }
+            }
+        }
+        Map<String, String> env = new LinkedHashMap<>();
+        if (features != null) {
+            env.put("KC_FEATURES", features);
+        }
+        return new KeycloakServer(Files.readString(generated.resolve("campride-dev-realm.json")),
+                credentials.get("DEV_USER_PASSWORD"), credentials.get("DEV_READER_SECRET"),
+                credentials.get("KEYCLOAK_ADMIN_PASSWORD"), 8180, env, data);
     }
 
     private KeycloakServer(String realm, String userPassword, String readerSecret, String adminPassword,
-                           int containerPort, Map<String, String> env) {
+                           int containerPort, Map<String, String> env, Path data) {
         this.userPassword = userPassword;
         this.readerSecret = readerSecret;
         this.adminPassword = adminPassword;
@@ -108,8 +130,19 @@ public final class KeycloakServer implements AutoCloseable {
                 .withExposedPorts(containerPort)
                 .waitingFor(Wait.forHttp("/realms/campride/.well-known/openid-configuration").forPort(containerPort)
                         .withStartupTimeout(Duration.ofMinutes(4)));
+        if (data != null) {
+            data.toFile().setWritable(true, false); // the server runs as another user than the tests
+            data.toFile().setReadable(true, false);
+            data.toFile().setExecutable(true, false);
+            keycloak.withFileSystemBind(data.toString(), "/opt/keycloak/data/h2", org.testcontainers.containers.BindMode.READ_WRITE);
+        }
         keycloak.start();
         container = keycloak;
+    }
+
+    /** The password of the setup administrator of this disposable server (test use only). */
+    public String adminPassword() {
+        return adminPassword;
     }
 
     public String issuer() {

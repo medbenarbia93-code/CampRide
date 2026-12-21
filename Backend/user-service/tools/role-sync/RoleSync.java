@@ -119,7 +119,13 @@ public final class RoleSync {
 
     record Options(String command, String keycloakUrl, String realm, String expectIssuer, String expectDatabase,
                    Path out, boolean overwrite, Set<String> subjects, int maxRemovals, boolean allowMissing,
-                   boolean redact, String account, String host, String database) {
+                   boolean redact, String account, String host, String database, Path plan, boolean executing,
+                   String approve, Set<String> acknowledged, Path lockFile, Path auditDir) {
+        Options withScope(Set<String> newSubjects, int newMaxRemovals, boolean newAllowMissing) {
+            return new Options(command, keycloakUrl, realm, expectIssuer, expectDatabase, out, overwrite, newSubjects,
+                    newMaxRemovals, newAllowMissing, redact, account, host, database, plan, executing, approve, acknowledged,
+                    lockFile, auditDir);
+        }
     }
 
     static int run(String[] args) {
@@ -131,21 +137,23 @@ public final class RoleSync {
             }
             case "check-access" -> checkAccess(o);
             case "plan" -> plan(o);
+            case "apply" -> apply(o);
             default -> throw new Failure("unknown command");
         };
     }
 
     static Options parse(String[] args) {
         if (args.length == 0) {
-            throw new Failure("usage: RoleSync (check-access | plan | print-db-account-sql) [options]; see the README");
+            throw new Failure("usage: RoleSync (check-access | plan | apply | print-db-account-sql) [options]; see the README");
         }
         String command = args[0];
-        if (!Set.of("check-access", "plan", "print-db-account-sql").contains(command)) {
+        if (!Set.of("check-access", "plan", "apply", "print-db-account-sql").contains(command)) {
             throw new Failure("unknown command");
         }
         Map<String, String> values = new LinkedHashMap<>();
         Set<String> flags = new HashSet<>();
         Set<String> subjects = new TreeSet<>();
+        Set<String> acknowledged = new TreeSet<>();
         for (int i = 1; i < args.length; i++) {
             String a = args[i];
             if (!a.startsWith("--")) {
@@ -157,20 +165,21 @@ public final class RoleSync {
                 throw new Refusal("SECRET_ON_COMMAND_LINE",
                         "secrets are never passed as arguments: use the environment or a 0600 file");
             }
-            if (Set.of("overwrite", "allow-missing-accounts", "redact").contains(name)) {
+            if (Set.of("overwrite", "allow-missing-accounts", "redact", "execute").contains(name)) {
                 flags.add(name);
                 continue;
             }
             if (!Set.of("keycloak-url", "realm", "expect-issuer", "expect-database", "out", "subject", "max-removals",
-                    "account", "host", "database").contains(name) || i + 1 >= args.length) {
+                    "account", "host", "database", "plan", "approve", "lock-file", "audit-dir", "acknowledge-suspended")
+                    .contains(name) || i + 1 >= args.length) {
                 throw new Failure("unknown or incomplete option --" + (name.length() > 30 ? "?" : name));
             }
             String value = args[++i];
-            if (name.equals("subject")) {
+            if (name.equals("subject") || name.equals("acknowledge-suspended")) {
                 if (!UUID.matcher(value).matches()) {
-                    throw new Failure("--subject must be a canonical lowercase UUID");
+                    throw new Failure("--" + name + " must be a canonical lowercase UUID");
                 }
-                subjects.add(value);
+                (name.equals("subject") ? subjects : acknowledged).add(value);
             } else if (values.put(name, value) != null) {
                 throw new Failure("--" + name + " given twice");
             }
@@ -190,7 +199,10 @@ public final class RoleSync {
                 values.get("expect-database"), values.containsKey("out") ? Path.of(values.get("out")) : null,
                 flags.contains("overwrite"), subjects, maxRemovals, flags.contains("allow-missing-accounts"),
                 flags.contains("redact"), values.get("account"), values.getOrDefault("host", "%"),
-                values.get("database"));
+                values.get("database"), values.containsKey("plan") ? Path.of(values.get("plan")) : null,
+                flags.contains("execute"), values.get("approve"), acknowledged,
+                values.containsKey("lock-file") ? Path.of(values.get("lock-file")) : Path.of("tools", "role-sync", ".out", "apply.lock"),
+                values.containsKey("audit-dir") ? Path.of(values.get("audit-dir")) : Path.of("tools", "role-sync", ".out"));
         if (command.equals("print-db-account-sql")) {
             require(o.database(), "--database");
             require(o.account(), "--account");
@@ -207,6 +219,17 @@ public final class RoleSync {
             throw new Failure("--expect-database has an unexpected form");
         }
         checkTransport(o.keycloakUrl());
+        if (command.equals("apply")) {
+            if (o.plan() == null) {
+                throw new Failure("--plan is required");
+            }
+            if (o.executing() && o.approve() == null) {
+                throw new Failure("--execute needs --approve with the full fingerprint of the reviewed plan");
+            }
+            if (!o.executing() && (o.approve() != null || !o.acknowledged().isEmpty())) {
+                throw new Failure("--approve and --acknowledge-suspended only apply with --execute");
+            }
+        }
         return o;
     }
 
@@ -317,7 +340,7 @@ public final class RoleSync {
             this.allowed = Pattern.compile("^(" + Pattern.quote("/realms/" + realm + "/.well-known/openid-configuration")
                     + "|" + r
                     + "|" + r + "/roles/[A-Za-z0-9._-]{1,100}(/composites|/users\\?[A-Za-z0-9=&]{1,60})?"
-                    + "|" + r + "/roles-by-id/" + id + "/composites"
+                    + "|" + r + "/roles-by-id/" + id + "(/composites)?"
                     + "|" + r + "/users/" + id + "(/groups|/role-mappings|/role-mappings/realm/composite)?"
                     + "|" + r + "/groups/" + id + "(/role-mappings|/role-mappings/realm/composite)?"
                     + ")$");
@@ -426,6 +449,21 @@ public final class RoleSync {
             return reply.body().path("issuer").asText("");
         }
 
+        /** A role by its identifier: null when there is none. Used to check, right before a write, which role it is. */
+        JsonNode roleById(String id) {
+            Reply reply = get(admin("/roles-by-id/" + id));
+            if (reply.status() == 404) {
+                return null;
+            }
+            if (reply.status() == 403) {
+                throw new Refusal("MISSING_PERMISSION", "Keycloak denied the roles: the client lacks view-realm");
+            }
+            if (!reply.ok()) {
+                throw new Failure("a role answered HTTP " + reply.status());
+            }
+            return reply.body();
+        }
+
         /** Null when the role does not exist. */
         JsonNode role(String name) {
             Reply reply = get(admin("/roles/" + name));
@@ -485,6 +523,20 @@ public final class RoleSync {
             Set<String> names = new TreeSet<>();
             reply.body().forEach(role -> names.add(role.path("name").asText()));
             return names;
+        }
+
+        /** Role name -> identifier of the DIRECT realm-role assignments of an account. Null when there is no account. */
+        Map<String, String> directRealmRoles(String subject) {
+            Reply reply = get(admin("/users/" + subject + "/role-mappings"));
+            if (reply.status() == 404) {
+                return null;
+            }
+            if (!reply.ok()) {
+                throw new Failure("the role mappings of an account answered HTTP " + reply.status());
+            }
+            Map<String, String> direct = new TreeMap<>();
+            reply.body().path("realmMappings").forEach(r -> direct.put(r.path("name").asText(), r.path("id").asText()));
+            return direct;
         }
 
         JsonNode mappings(String path, String what) {
@@ -582,6 +634,35 @@ public final class RoleSync {
                 connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             } catch (SQLException e) {
                 throw new Failure("the database refused the connection (SQLState " + e.getSQLState() + ")");
+            }
+        }
+
+        /** A named advisory lock of the server, held by this session: needs no privilege, writes nothing. */
+        void acquireLock(String name) {
+            try (java.sql.PreparedStatement s = connection.prepareStatement("SELECT GET_LOCK(?, 0)")) {
+                s.setString(1, name);
+                try (ResultSet rs = s.executeQuery()) {
+                    rs.next();
+                    if (rs.getInt(1) != 1) {
+                        throw new Refusal("LOCK_HELD", "another synchronization execution holds the database lock");
+                    }
+                }
+            } catch (SQLException e) {
+                throw new Failure("the database lock cannot be taken (SQLState " + e.getSQLState() + ")");
+            }
+        }
+
+        /** Still ours? A dropped connection or a released lock stops the execution. */
+        void assertLockHeld(String name) {
+            try (java.sql.PreparedStatement s = connection.prepareStatement("SELECT IS_USED_LOCK(?) = CONNECTION_ID()")) {
+                s.setString(1, name);
+                try (ResultSet rs = s.executeQuery()) {
+                    if (!rs.next() || rs.getInt(1) != 1) {
+                        throw new Halt("LOCK_LOST", "ownership of the database lock was lost");
+                    }
+                }
+            } catch (SQLException e) {
+                throw new Halt("LOCK_LOST", "ownership of the database lock cannot be confirmed");
             }
         }
 
@@ -853,6 +934,646 @@ public final class RoleSync {
         return 0;
     }
 
+    // ---- apply (phase U7C.2): additions of MEMBRE, CONDUCTEUR and ORGANISATEUR, nothing else
+
+    static final int APPLY_MAX_AGE_MINUTES = 10;
+    static final int APPLY_MAX_OPERATIONS = 50;
+    static final int WRITER_MAX_TOKEN_SECONDS = 120;
+    /** The only roles this tool ever writes. ADMINISTRATEUR and every removal belong to a later phase. */
+    static final Set<String> WRITABLE = Set.of(MEMBRE, CONDUCTEUR, "ORGANISATEUR");
+
+    record PlannedOp(int id, String subject, String role) {
+    }
+
+    record Outcome(int id, String subject, String role, String result, int http) {
+    }
+
+    /** The run stops here, with a code for the report. Nothing further is attempted. */
+    static final class Halt extends RuntimeException {
+        final String code;
+
+        Halt(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    /** The answer to a write is unknown (timeout, connection reset): the outcome is established by reading, never assumed. */
+    static final class Uncertain extends RuntimeException {
+        Uncertain() {
+            super("the outcome of a write is unknown");
+        }
+    }
+
+    /** What an operator approves: a hash of the whole plan as it was reviewed (itself excluded). */
+    static String fingerprint(ObjectNode report) {
+        ObjectNode copy = report.deepCopy();
+        copy.remove("planFingerprint");
+        return sha256(canonical(copy));
+    }
+
+    /**
+     * The only code that can change Keycloak. It signs in with its own client, and can issue exactly one kind of request:
+     * a POST that adds one realm role to one user, to the one realm, with the identifier and the name of one of the three
+     * allowed roles. There is no other method here, so a removal cannot be issued by this class, whatever the plan says.
+     */
+    static final class Writer {
+        private final String base;
+        private final String realm;
+        private final String clientId;
+        private final String clientSecret;
+        private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build();
+        private final Pattern target;
+        private String token;
+        private JsonNode claims;
+
+        Writer(String url, String realm, String clientId, String clientSecret) {
+            this.base = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+            this.realm = realm;
+            this.clientId = clientId;
+            this.clientSecret = clientSecret;
+            this.target = Pattern.compile("^" + Pattern.quote("/admin/realms/" + realm + "/users/")
+                    + "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/role-mappings/realm$");
+        }
+
+        JsonNode claims() {
+            if (token == null) {
+                refresh();
+            }
+            return claims;
+        }
+
+        private void refresh() {
+            String form = "grant_type=client_credentials&client_id=" + enc(clientId) + "&client_secret=" + enc(clientSecret);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/realms/" + realm
+                            + "/protocol/openid-connect/token")).timeout(Duration.ofSeconds(20))
+                    .header("Content-Type", "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(form))
+                    .build();
+            HttpResponse<String> response;
+            try {
+                response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            } catch (IOException e) {
+                throw new Failure("Keycloak is unreachable");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Failure("interrupted");
+            }
+            if (response.statusCode() != 200) {
+                throw new Failure("the writer's token request was refused (HTTP " + response.statusCode() + ")");
+            }
+            try {
+                String fresh = JSON.readTree(response.body()).path("access_token").asText("");
+                String[] parts = fresh.split("\\.");
+                if (parts.length != 3) {
+                    throw new Failure("the token endpoint did not return a token");
+                }
+                claims = JSON.readTree(Base64.getUrlDecoder().decode(parts[1]));
+                token = fresh;
+            } catch (IOException | IllegalArgumentException e) {
+                throw new Failure("the token endpoint answered something unreadable");
+            }
+        }
+
+        /**
+         * Adds one direct realm role. Returns the HTTP status; a lost answer is {@link Uncertain}. A 401 renews the token
+         * once (the request is idempotent). Nothing of the response body is kept.
+         */
+        int addRealmRole(String subject, String roleId, String roleName) {
+            if (roleName == null || roleId == null || subject == null || !WRITABLE.contains(roleName)
+                    || !UUID.matcher(roleId).matches() || !UUID.matcher(subject).matches()) {
+                throw new IllegalStateException("not a permitted write");
+            }
+            String path = "/admin/realms/" + realm + "/users/" + subject + "/role-mappings/realm";
+            if (!target.matcher(path).matches()) {
+                throw new IllegalStateException("not a permitted write");
+            }
+            ArrayNode body = JSON.createArrayNode();
+            body.addObject().put("id", roleId).put("name", roleName);
+            for (int attempt = 0; ; attempt++) {
+                if (token == null) {
+                    refresh();
+                }
+                HttpRequest request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(20))
+                        .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
+                int status;
+                try {
+                    status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+                } catch (IOException e) {
+                    throw new Uncertain();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new Failure("interrupted");
+                }
+                if (status == 401 && attempt == 0) {
+                    token = null;
+                    continue;
+                }
+                return status;
+            }
+        }
+    }
+
+    /** The writer must be nothing but a credential for the three mappings: no role of any kind, no audience. */
+    static void verifyWriter(Writer writer, String writerClientId, String readerClientId) {
+        if (writerClientId.equals(readerClientId)) {
+            throw new Refusal("WRITER_IS_READER", "the writer must be a client of its own, not the read-only client");
+        }
+        JsonNode claims = writer.claims();
+        if (!writerClientId.equals(claims.path("azp").asText())) {
+            throw new Refusal("CLIENT_MISMATCH", "the writer token was not issued to the configured client");
+        }
+        if (claims.path("resource_access").size() > 0) {
+            throw new Refusal("WRITER_EXCESS_PRIVILEGES", "the writer holds client roles: it must hold none "
+                    + "(its power comes from the fine-grained permissions, not from realm-management)");
+        }
+        Set<String> business = new TreeSet<>();
+        claims.path("realm_access").path("roles").forEach(r -> {
+            if (MANAGED.contains(r.asText())) {
+                business.add(r.asText());
+            }
+        });
+        if (!business.isEmpty()) {
+            throw new Refusal("BUSINESS_ROLES_ON_SYNC_CLIENT", "the writer must hold no CampRide role: " + business);
+        }
+        if (claims.has("aud") && claims.path("aud").size() + (claims.path("aud").isArray() ? 0 : 1) > 0) {
+            throw new Refusal("AUDIENCE_NOT_ISOLATED", "the writer token must carry no audience");
+        }
+        long lifetime = claims.path("exp").asLong(0) - claims.path("iat").asLong(0);
+        if (lifetime <= 0 || lifetime > WRITER_MAX_TOKEN_SECONDS) {
+            throw new Refusal("WRITER_TOKEN_TOO_LONG", "the writer's tokens must live at most " + WRITER_MAX_TOKEN_SECONDS
+                    + " seconds");
+        }
+    }
+
+    /** One execution at a time on this machine, and ownership that is checked again before every write. */
+    static final class LocalLock implements AutoCloseable {
+        private final java.nio.channels.FileChannel channel;
+        private final java.nio.channels.FileLock lock;
+        private final Path path;
+        private final Object fileKey;
+
+        private LocalLock(java.nio.channels.FileChannel channel, java.nio.channels.FileLock lock, Path path, Object fileKey) {
+            this.channel = channel;
+            this.lock = lock;
+            this.path = path;
+            this.fileKey = fileKey;
+        }
+
+        static LocalLock acquire(Path file) {
+            try {
+                Path absolute = file.toAbsolutePath();
+                Files.createDirectories(absolute.getParent());
+                java.nio.channels.FileChannel channel;
+                try {
+                    channel = java.nio.channels.FileChannel.open(absolute, java.nio.file.StandardOpenOption.CREATE,
+                            java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.READ);
+                    try {
+                        Files.setPosixFilePermissions(absolute, Set.of(PosixFilePermission.OWNER_READ,
+                                PosixFilePermission.OWNER_WRITE));
+                    } catch (UnsupportedOperationException e) {
+                        // no POSIX permissions here
+                    }
+                } catch (IOException e) {
+                    throw new Failure("the execution lock cannot be opened");
+                }
+                java.nio.channels.FileLock lock;
+                try {
+                    lock = channel.tryLock();
+                } catch (java.nio.channels.OverlappingFileLockException e) {
+                    lock = null;
+                } catch (IOException e) {
+                    channel.close();
+                    throw new Failure("the execution lock cannot be taken");
+                }
+                if (lock == null) {
+                    channel.close();
+                    throw new Refusal("LOCK_HELD", "another synchronization execution is running");
+                }
+                return new LocalLock(channel, lock, absolute, Files.readAttributes(absolute,
+                        java.nio.file.attribute.BasicFileAttributes.class).fileKey());
+            } catch (IOException e) {
+                throw new Failure("the execution lock cannot be taken");
+            }
+        }
+
+        /** Lost means: released, closed, or the file replaced by another one. Nothing more is written then. */
+        void assertHeld() {
+            try {
+                Object now = Files.exists(path) ? Files.readAttributes(path,
+                        java.nio.file.attribute.BasicFileAttributes.class).fileKey() : null;
+                if (!lock.isValid() || !channel.isOpen() || !java.util.Objects.equals(fileKey, now)) {
+                    throw new Halt("LOCK_LOST", "ownership of the execution lock was lost");
+                }
+            } catch (IOException e) {
+                throw new Halt("LOCK_LOST", "ownership of the execution lock cannot be confirmed");
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                lock.release();
+                channel.close();
+            } catch (IOException e) {
+                // the lock disappears with the process anyway
+            }
+        }
+    }
+
+    static String lockName(String database) {
+        return "rolesync-" + sha256(database).substring(0, 32);
+    }
+
+    /** The plan file, checked as a document: a file of this tool, unmodified, of a supported version. */
+    static ObjectNode loadPlan(Path file) {
+        byte[] bytes;
+        try {
+            if (!Files.isRegularFile(file)) {
+                throw new Failure("the plan file does not exist");
+            }
+            if (file.getFileSystem().supportedFileAttributeViews().contains("posix")
+                    && Files.getPosixFilePermissions(file).stream()
+                    .anyMatch(p -> p.name().startsWith("GROUP_") || p.name().startsWith("OTHERS_"))) {
+                throw new Refusal("PLAN_FILE_TOO_OPEN", "the plan must be readable by its owner only (0600)");
+            }
+            if (Files.size(file) > (1 << 20)) {
+                throw new Refusal("PLAN_UNREADABLE", "the plan file is too large");
+            }
+            bytes = Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new Failure("the plan file cannot be read");
+        }
+        JsonNode node;
+        try {
+            node = JSON.readTree(bytes);
+        } catch (IOException e) {
+            throw new Refusal("PLAN_UNREADABLE", "the plan file is not valid JSON");
+        }
+        if (!(node instanceof ObjectNode plan) || !"role-sync".equals(plan.path("tool").asText())) {
+            throw new Refusal("PLAN_UNREADABLE", "this is not a plan of this tool");
+        }
+        if (plan.path("schemaVersion").asInt(0) != 2) {
+            throw new Refusal("PLAN_SCHEMA_UNSUPPORTED", "only plans of schema version 2 can be applied: make a new plan");
+        }
+        if (!UUID.matcher(plan.path("planId").asText()).matches()
+                || !plan.path("planFingerprint").asText().matches("[0-9a-f]{64}")
+                || !plan.path("planFingerprint").asText().equals(fingerprint(plan))) {
+            throw new Refusal("PLAN_MODIFIED", "the plan does not match its fingerprint: it was edited or damaged");
+        }
+        return plan;
+    }
+
+    static void checkPlanTarget(ObjectNode plan, Options o) {
+        JsonNode target = plan.path("target");
+        if (!o.realm().equals(target.path("realm").asText()) || !o.expectIssuer().equals(target.path("issuer").asText())
+                || !o.expectDatabase().equals(target.path("database").asText())) {
+            throw new Refusal("PLAN_TARGET_MISMATCH", "the plan was made for another realm, issuer or database");
+        }
+    }
+
+    /** At most ten minutes old, never from the future, and never past its own expiry. */
+    static Instant planDeadline(ObjectNode plan, Instant now) {
+        Instant generated;
+        Instant expires;
+        try {
+            generated = Instant.parse(plan.path("generatedAt").asText());
+            expires = Instant.parse(plan.path("expiresAt").asText());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new Refusal("PLAN_UNREADABLE", "the plan has no valid dates");
+        }
+        if (generated.isAfter(now.plusSeconds(60))) {
+            throw new Refusal("PLAN_FROM_THE_FUTURE", "the plan is dated in the future");
+        }
+        Instant deadline = generated.plus(Duration.ofMinutes(APPLY_MAX_AGE_MINUTES));
+        if (expires.isBefore(deadline)) {
+            deadline = expires;
+        }
+        if (now.isAfter(deadline)) {
+            throw new Refusal("PLAN_EXPIRED", "the plan is too old to apply (at most " + APPLY_MAX_AGE_MINUTES
+                    + " minutes): make a new one");
+        }
+        return deadline;
+    }
+
+    /** Separates what this phase may do from what it must leave: every other operation is reported and left alone. */
+    static void classify(ObjectNode plan, List<PlannedOp> executable, List<Outcome> deferred) {
+        Set<String> seen = new HashSet<>();
+        for (JsonNode op : plan.path("operations")) {
+            String subject = op.path("subject").asText();
+            String action = op.path("action").asText();
+            String role = op.path("role").asText();
+            if (!UUID.matcher(subject).matches() || !MANAGED.contains(role) || !Set.of("ADD", "REMOVE").contains(action)
+                    || !op.path("id").canConvertToInt() || !seen.add(action + "/" + role + "/" + subject)) {
+                throw new Refusal("PLAN_UNREADABLE", "an operation of the plan is malformed or repeated");
+            }
+            int id = op.path("id").asInt();
+            if (action.equals("ADD") && WRITABLE.contains(role)) {
+                executable.add(new PlannedOp(id, subject, role));
+            } else if (action.equals("ADD")) {
+                deferred.add(new Outcome(id, subject, role, "DEFERRED_ADMINISTRATOR", 0));
+            } else {
+                deferred.add(new Outcome(id, subject, role, "DEFERRED_REMOVAL", 0));
+            }
+        }
+    }
+
+    /** The plan, recomputed from scratch, must be the plan that was reviewed: same world, same operations. */
+    static void confirmRecomputation(ObjectNode plan, Built fresh) {
+        JsonNode a = plan.path("target");
+        JsonNode b = fresh.report().path("target");
+        for (String field : List.of("realm", "issuer", "realmId", "database", "databaseServerUuid", "flywayVersion")) {
+            if (!a.path(field).asText().equals(b.path(field).asText())) { // as text: 4 read from a file is not 4L
+                throw new Refusal("TARGET_CHANGED", "the target is not the one the plan was made for (" + field + ")");
+            }
+        }
+        if (!canonical(a.path("roles")).equals(canonical(b.path("roles")))) {
+            throw new Refusal("ROLE_IDENTITY_CHANGED", "a role of the target is not the one the plan was made with");
+        }
+        if (!plan.path("baseline").path("fingerprint").equals(fresh.report().path("baseline").path("fingerprint"))
+                || !canonical(plan.path("operations")).equals(canonical(fresh.report().path("operations")))) {
+            throw new Refusal("PLAN_STALE", "user_db or Keycloak changed since the plan was made: make a new plan");
+        }
+    }
+
+    static Options scopeOf(ObjectNode plan, Options o) {
+        JsonNode scope = plan.path("scope");
+        Set<String> subjects = new TreeSet<>();
+        for (JsonNode s : scope.path("subjects")) {
+            if (!UUID.matcher(s.asText()).matches()) {
+                throw new Refusal("PLAN_UNREADABLE", "the plan's scope is malformed");
+            }
+            subjects.add(s.asText());
+        }
+        int maxRemovals = scope.path("maxRemovals").asInt(5);
+        if (maxRemovals < 0 || maxRemovals > 10000) {
+            throw new Refusal("PLAN_UNREADABLE", "the plan's scope is malformed");
+        }
+        return o.withScope(subjects, maxRemovals, scope.path("allowMissingAccounts").asBoolean(false));
+    }
+
+    static int apply(Options o) {
+        Instant started = Instant.now();
+        ObjectNode plan = loadPlan(o.plan());
+        checkPlanTarget(plan, o);
+        Instant deadline = planDeadline(plan, started);
+        String planId = plan.path("planId").asText();
+        String fingerprint = plan.path("planFingerprint").asText();
+        if (o.executing() && !fingerprint.equals(o.approve())) {
+            throw new Refusal("APPROVAL_MISMATCH", "--approve must be the full fingerprint of the plan that was reviewed");
+        }
+        List<PlannedOp> executable = new ArrayList<>();
+        List<Outcome> deferred = new ArrayList<>();
+        classify(plan, executable, deferred);
+        if (executable.size() > APPLY_MAX_OPERATIONS) {
+            throw new Refusal("TOO_MANY_OPERATIONS", executable.size() + " additions exceed the limit of "
+                    + APPLY_MAX_OPERATIONS + " per execution: nothing is truncated, narrow the plan with --subject");
+        }
+        Path ledger = o.auditDir().resolve("apply-" + planId + ".started");
+        Path report = o.auditDir().resolve("apply-" + planId + ".json");
+        if (o.executing() && (Files.exists(ledger) || Files.exists(report))) {
+            throw new Refusal("PLAN_ALREADY_EXECUTED", "this plan was already used: an execution is never repeated, "
+                    + "make a new plan");
+        }
+        Options scoped = scopeOf(plan, o);
+        Keycloak keycloak = keycloak(o);
+        Writer writer = null;
+        List<Outcome> outcomes = new ArrayList<>();
+        Set<String> acknowledgedUsed = new TreeSet<>();
+        String stopCode = null;
+        RuntimeException failure = null;
+        boolean claimed = false;
+        LocalLock localLock = o.executing() ? LocalLock.acquire(o.lockFile()) : null;
+        try {
+            JsonNode realm = verifyKeycloakTarget(keycloak, o);
+            try (Database database = database(o)) {
+                if (o.executing()) {
+                    database.acquireLock(lockName(o.expectDatabase()));
+                }
+                Built fresh = buildPlan(scoped, keycloak, realm, database, Instant.now());
+                confirmRecomputation(plan, fresh);
+                Map<String, String> statuses = new TreeMap<>();
+                fresh.db().profiles().forEach(p -> statuses.put(p.subject(), p.statut()));
+                Map<String, String> roleIds = new TreeMap<>();
+                plan.path("target").path("roles").fields().forEachRemaining(e -> roleIds.put(e.getKey(), e.getValue().asText()));
+
+                List<PlannedOp> toWrite = new ArrayList<>();
+                for (PlannedOp op : executable) {
+                    boolean suspended = !"ACTIF".equals(statuses.get(op.subject()));
+                    if (!roleIds.containsKey(op.role())) {
+                        throw new Refusal("ROLE_IDENTITY_CHANGED", "the plan has no identity for " + op.role());
+                    }
+                    if (suspended && !o.acknowledged().contains(op.subject())) {
+                        outcomes.add(new Outcome(op.id(), op.subject(), op.role(), "SKIPPED_SUSPENDED", 0));
+                    } else {
+                        if (suspended) {
+                            acknowledgedUsed.add(op.subject());
+                        }
+                        toWrite.add(op);
+                    }
+                }
+                if (!acknowledgedUsed.equals(o.acknowledged())) {
+                    throw new Refusal("ACKNOWLEDGEMENT_UNUSED", "--acknowledge-suspended names an account that has no "
+                            + "pending addition while suspended");
+                }
+                if (!o.executing()) {
+                    return dryRun(plan, toWrite, outcomes, deferred, deadline, o.redact());
+                }
+                if (toWrite.isEmpty()) {
+                    System.out.println("Nothing to write.");
+                } else {
+                    writer = new Writer(o.keycloakUrl(), o.realm(), environment("ROLESYNC_WRITER_CLIENT_ID"),
+                            secret("ROLESYNC_WRITER_CLIENT_SECRET"));
+                    verifyWriter(writer, environment("ROLESYNC_WRITER_CLIENT_ID"), environment("ROLESYNC_KC_CLIENT_ID"));
+                }
+                claimLedger(ledger);
+                claimed = true;
+                try {
+                    for (PlannedOp op : toWrite) {
+                        outcomes.add(writeOne(op, plan, roleIds.get(op.role()), statuses.get(op.subject()), keycloak, writer,
+                                database, localLock, scoped, deadline));
+                    }
+                } catch (Halt h) {
+                    stopCode = h.code;
+                    failure = new Failure("stopped: " + h.code + " (" + h.getMessage() + ")");
+                } catch (RuntimeException e) {
+                    stopCode = e instanceof Refusal r ? r.code : "ERROR";
+                    failure = e;
+                }
+                Set<Integer> done = new HashSet<>();
+                outcomes.forEach(out -> done.add(out.id()));
+                for (PlannedOp op : toWrite) {
+                    if (!done.contains(op.id())) {
+                        outcomes.add(new Outcome(op.id(), op.subject(), op.role(), "NOT_ATTEMPTED", 0));
+                    }
+                }
+            }
+        } finally {
+            if (localLock != null) {
+                localLock.close();
+            }
+        }
+        if (claimed) {
+            writeAudit(report, plan, started, stopCode, outcomes, deferred);
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        outcomes.sort(Comparator.comparingInt(Outcome::id));
+        for (Outcome out : outcomes) {
+            System.out.println("  " + out.result() + " " + out.role() + " " + shown(out.subject(), o.redact()));
+        }
+        long applied = outcomes.stream().filter(out -> out.result().startsWith("ADDED") || out.result().equals("ALREADY_PRESENT"))
+                .count();
+        System.out.println("Executed: " + applied + " of " + outcomes.size() + " additions confirmed; "
+                + deferred.size() + " operations left to a later phase. Report: " + report);
+        return applied == outcomes.size() && deferred.isEmpty() ? 0 : 2;
+    }
+
+    private static int dryRun(ObjectNode plan, List<PlannedOp> toWrite, List<Outcome> skipped, List<Outcome> deferred,
+                              Instant deadline, boolean redact) {
+        System.out.println("DRY RUN: nothing is written. Plan " + plan.path("planId").asText() + " is valid until " + deadline);
+        System.out.println("Fingerprint to approve: " + plan.path("planFingerprint").asText());
+        for (PlannedOp op : toWrite) {
+            System.out.println("  WOULD ADD " + op.role() + " " + shown(op.subject(), redact));
+        }
+        for (Outcome out : skipped) {
+            System.out.println("  " + out.result() + " " + out.role() + " " + shown(out.subject(), redact)
+                    + " (add --acknowledge-suspended " + shown(out.subject(), redact) + " to include it)");
+        }
+        for (Outcome out : deferred) {
+            System.out.println("  " + out.result() + " " + out.role() + " " + shown(out.subject(), redact));
+        }
+        System.out.println("The recomputation matches the plan. To write: --execute --approve <fingerprint>.");
+        return !toWrite.isEmpty() ? 2 : skipped.isEmpty() && deferred.isEmpty() ? 0 : 3;
+    }
+
+    /** Created exclusively: the second execution of a plan can not start, whoever runs it. */
+    private static void claimLedger(Path ledger) {
+        try {
+            Files.createDirectories(ledger.toAbsolutePath().getParent());
+            try {
+                Files.createFile(ledger, PosixFilePermissions.asFileAttribute(
+                        Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)));
+            } catch (UnsupportedOperationException e) {
+                Files.createFile(ledger);
+            }
+            Files.writeString(ledger, "started " + Instant.now() + "\n");
+        } catch (java.nio.file.FileAlreadyExistsException e) {
+            throw new Refusal("PLAN_ALREADY_EXECUTED", "this plan was already used");
+        } catch (IOException e) {
+            throw new Failure("the execution record cannot be created: nothing was written");
+        }
+    }
+
+    /** Everything that is checked, and then done, for one addition. Throws Halt at the first thing that is not as expected. */
+    private static Outcome writeOne(PlannedOp op, ObjectNode plan, String roleId, String statut, Keycloak keycloak,
+                                    Writer writer, Database database, LocalLock localLock, Options o, Instant deadline) {
+        if (Instant.now().isAfter(deadline)) {
+            throw new Halt("PLAN_EXPIRED", "the plan expired during the execution");
+        }
+        localLock.assertHeld();
+        database.assertLockHeld(lockName(o.expectDatabase()));
+
+        JsonNode role = keycloak.roleById(roleId);
+        if (role == null || !op.role().equals(role.path("name").asText()) || !roleId.equals(role.path("id").asText())) {
+            throw new Halt("ROLE_IDENTITY_CHANGED", "a role is no longer the one the plan was made with");
+        }
+        if (role.path("composite").asBoolean(true)) {
+            throw new Halt("ROLE_IS_COMPOSITE", "a role to assign has become composite");
+        }
+        DbSnapshot db = database.read(o.expectDatabase());
+        if (!db.serverUuid().equals(plan.path("target").path("databaseServerUuid").asText())) {
+            throw new Halt("TARGET_CHANGED", "the database server is not the one of the plan");
+        }
+        Profile profile = db.profiles().stream().filter(p -> p.subject().equals(op.subject())).findFirst().orElse(null);
+        if (profile == null || !profile.roles().contains(op.role()) || !statut.equals(profile.statut())) {
+            throw new Halt("STATE_CHANGED", "a profile no longer grants this role or changed status");
+        }
+        Map<String, String> before = keycloak.directRealmRoles(op.subject());
+        if (before == null) {
+            throw new Halt("ACCOUNT_GONE", "an account no longer exists");
+        }
+        if (before.containsKey(op.role())) {
+            if (!roleId.equals(before.get(op.role()))) {
+                throw new Halt("ROLE_IDENTITY_CHANGED", "an assignment points to another role of the same name");
+            }
+            return new Outcome(op.id(), op.subject(), op.role(), "ALREADY_PRESENT", 0);
+        }
+
+        localLock.assertHeld();
+        int http;
+        String result = "ADDED_VERIFIED";
+        try {
+            http = writer.addRealmRole(op.subject(), roleId, op.role());
+        } catch (Uncertain e) {
+            http = -1;
+        }
+        if (http == -1 || http >= 500) { // unknown outcome: read before doing anything else
+            Map<String, String> now = keycloak.directRealmRoles(op.subject());
+            if (now != null && roleId.equals(now.get(op.role()))) {
+                result = "ADDED_VERIFIED_AFTER_UNCERTAIN";
+                http = 0;
+            } else {
+                localLock.assertHeld();
+                try {
+                    http = writer.addRealmRole(op.subject(), roleId, op.role()); // idempotent: safe to repeat once
+                } catch (Uncertain e) {
+                    throw new Halt("UNCERTAIN_RESPONSE", "the outcome of a write could not be established");
+                }
+            }
+        }
+        if (http != 204 && !result.equals("ADDED_VERIFIED_AFTER_UNCERTAIN")) {
+            throw new Halt(http == 403 ? "WRITE_FORBIDDEN" : http == 404 ? "WRITE_TARGET_MISSING" : "UNEXPECTED_RESPONSE",
+                    "a write was answered HTTP " + http);
+        }
+        Map<String, String> after = keycloak.directRealmRoles(op.subject());
+        Set<String> expected = new TreeSet<>(before.keySet());
+        expected.add(op.role());
+        if (after == null || !roleId.equals(after.get(op.role())) || !after.keySet().equals(expected)) {
+            throw new Halt("VERIFICATION_FAILED", "the assignment is not as expected after the write");
+        }
+        return new Outcome(op.id(), op.subject(), op.role(), result, http);
+    }
+
+    /** No token, secret, e-mail or name: identifiers, roles, results and times only. Never overwrites a report. */
+    private static void writeAudit(Path file, ObjectNode plan, Instant started, String stopCode, List<Outcome> outcomes,
+                                   List<Outcome> deferred) {
+        ObjectNode audit = JSON.createObjectNode();
+        audit.put("schemaVersion", 1);
+        audit.put("tool", "role-sync");
+        audit.put("kind", "apply-report");
+        audit.put("planId", plan.path("planId").asText());
+        audit.put("planFingerprint", plan.path("planFingerprint").asText());
+        audit.put("startedAt", started.toString());
+        audit.put("finishedAt", Instant.now().toString());
+        audit.put("outcome", stopCode == null ? "COMPLETED" : "STOPPED");
+        if (stopCode != null) {
+            audit.put("stopCode", stopCode);
+        }
+        ArrayNode list = audit.putArray("operations");
+        List<Outcome> all = new ArrayList<>(outcomes);
+        all.addAll(deferred);
+        all.sort(Comparator.comparingInt(Outcome::id));
+        for (Outcome out : all) {
+            ObjectNode node = list.addObject();
+            node.put("id", out.id());
+            node.put("subject", out.subject());
+            node.put("action", out.result().equals("DEFERRED_REMOVAL") ? "REMOVE" : "ADD");
+            node.put("role", out.role());
+            node.put("result", out.result());
+            if (out.http() > 0) {
+                node.put("httpStatus", out.http());
+            }
+        }
+        try {
+            write(file, audit.toPrettyString() + "\n", false);
+        } catch (Failure e) {
+            System.err.println("WARNING the audit report could not be written");
+        }
+    }
+
     // ---- plan
 
     static int plan(Options o) {
@@ -861,16 +1582,29 @@ public final class RoleSync {
         prepareOutput(out, o.overwrite());
         Keycloak keycloak = keycloak(o);
         JsonNode realm = verifyKeycloakTarget(keycloak, o);
-        DbSnapshot first;
-        DbSnapshot second;
-        ObjectNode kc;
-        ObjectNode kcAgain;
+        Built built;
         try (Database database = database(o)) {
-            first = database.read(o.expectDatabase());
-            kc = collect(keycloak, realm, first, o);
-            kcAgain = collect(keycloak, realm, first, o); // everything about Keycloak, read a second time
-            second = database.read(o.expectDatabase()); // a new transaction, hence a new snapshot
+            built = buildPlan(o, keycloak, realm, database, now);
         }
+        ObjectNode report = built.report();
+        write(out, report.toPrettyString() + "\n", o.overwrite());
+        summarize(report, out, o.redact());
+        return report.path("exitCode").asInt();
+    }
+
+    /** What a comparison produced: the plan itself, and the snapshot it was computed from. */
+    record Built(ObjectNode report, ObjectNode input, DbSnapshot db) {
+    }
+
+    /**
+     * Reads user_db, reads Keycloak twice, reads user_db again, and refuses if anything moved. Used by {@code plan} and,
+     * as the independent recomputation, by {@code apply}.
+     */
+    static Built buildPlan(Options o, Keycloak keycloak, JsonNode realm, Database database, Instant now) {
+        DbSnapshot first = database.read(o.expectDatabase());
+        ObjectNode kc = collect(keycloak, realm, first, o);
+        ObjectNode kcAgain = collect(keycloak, realm, first, o); // everything about Keycloak, read a second time
+        DbSnapshot second = database.read(o.expectDatabase()); // a new transaction, hence a new snapshot
         // never assume that nothing moved while the plan was being built: both sides, compared in full
         if (!canonical(snapshotJson(first)).equals(canonical(snapshotJson(second))) || !canonical(kc).equals(canonical(kcAgain))) {
             throw new Failure("the state changed while the plan was being built: nothing was written, retry");
@@ -895,8 +1629,9 @@ public final class RoleSync {
         }
         String fingerprint = sha256(canonical(input));
         ObjectNode report = JSON.createObjectNode();
-        report.put("schemaVersion", 1);
+        report.put("schemaVersion", 2);
         report.put("tool", "role-sync");
+        report.put("planId", java.util.UUID.randomUUID().toString());
         report.put("mode", "plan-only: nothing was changed");
         report.put("generatedAt", now.toString());
         report.put("expiresAt", now.plus(Duration.ofMinutes(PLAN_MINUTES)).toString());
@@ -907,10 +1642,19 @@ public final class RoleSync {
         target.put("database", first.database());
         target.put("databaseServerUuid", first.serverUuid());
         target.put("flywayVersion", first.flywayVersion());
+        ObjectNode roleIds = target.putObject("roles"); // which roles these names mean, as Keycloak says it now
+        for (String name : MANAGED) {
+            JsonNode role = keycloak.role(name);
+            if (role != null) {
+                roleIds.put(name, role.path("id").asText());
+            }
+        }
         ObjectNode scope = report.putObject("scope");
         ArrayNode scopeSubjects = scope.putArray("subjects");
         o.subjects().forEach(scopeSubjects::add);
         scope.put("allProfiles", o.subjects().isEmpty());
+        scope.put("maxRemovals", o.maxRemovals());
+        scope.put("allowMissingAccounts", o.allowMissing());
         ObjectNode baseline = report.putObject("baseline");
         baseline.put("fingerprint", fingerprint);
         baseline.put("bootstrapMarkerConsumed", first.markerConsumed());
@@ -926,10 +1670,8 @@ public final class RoleSync {
         int exit = result.path("summary").path("blocked").asInt() > 0 ? 3
                 : result.path("summary").path("operations").asInt() > 0 ? 2 : 0;
         report.put("exitCode", exit);
-
-        write(out, report.toPrettyString() + "\n", o.overwrite());
-        summarize(report, out, o.redact());
-        return exit;
+        report.put("planFingerprint", fingerprint(report)); // what an operator approves: the whole plan, as reviewed
+        return new Built(report, input, first);
     }
 
     /** Keycloak side of the snapshot: realm findings, holders, and the accounts the plan needs to look at. */
@@ -1626,6 +2368,7 @@ public final class RoleSync {
 
     private static void summarize(ObjectNode report, Path out, boolean redact) {
         System.out.println("Plan written to " + out + " (valid " + PLAN_MINUTES + " minutes; nothing was changed)");
+        System.out.println("Plan fingerprint: " + report.path("planFingerprint").asText());
         JsonNode safety = report.path("adminSafety");
         System.out.println("Administrators: " + safety.path("usableNow").asInt() + " usable now, "
                 + safety.path("usableAfterPlan").asInt() + " after the plan");

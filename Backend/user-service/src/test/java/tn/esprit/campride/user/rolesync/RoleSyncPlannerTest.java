@@ -536,7 +536,15 @@ class RoleSyncPlannerTest {
     void theSourceHasNoWritePathToKeycloakOrTheDatabase() throws IOException {
         String source = Files.readString(RoleSyncTool.SOURCE);
 
-        assertThat(source.split("\\.POST\\(", -1)).as("the only POST is the token request").hasSize(2);
+        // U7C.2: outside the Writer class the only POST is still the token request; inside it, the token request and
+        // the one addition of a role mapping (see RoleSyncApplyRulesTest for what that class can send)
+        int writerStart = source.indexOf("static final class Writer");
+        int writerEnd = source.indexOf("static void verifyWriter");
+        assertThat(writerStart).isPositive().isLessThan(writerEnd);
+        String outsideTheWriter = source.substring(0, writerStart) + source.substring(writerEnd);
+        assertThat(outsideTheWriter.split("\\.POST\\(", -1)).as("the only POST is the token request").hasSize(2);
+        assertThat(source.substring(writerStart, writerEnd).split("\\.POST\\(", -1)).as("token, and one addition")
+                .hasSize(3);
         assertThat(source).doesNotContain(".PUT(", ".DELETE(", ".method(", "executeUpdate", "executeBatch", ".execute(",
                 "setReadOnly(false)", "Runtime.getRuntime", "ProcessBuilder");
         assertThat(source).containsPattern("setReadOnly\\(true\\)").containsPattern("TRANSACTION_REPEATABLE_READ");
