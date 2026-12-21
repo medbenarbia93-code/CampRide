@@ -7,19 +7,49 @@ spring:
     url: jdbc:mysql://localhost:3306/user_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}
     password: ${MYSQL_PASSWORD:campride}
+  flyway:
+    # Flyway owns the schema (db/migration, applied before JPA starts); see "Base de données" in README.md
+    enabled: true
+    baseline-on-migrate: false   # a non-empty, unversioned schema is never adopted implicitly
+    baseline-version: 1          # the infra/mysql/init.sql schema, used by the explicit legacy adoption
+    clean-disabled: true
+    validate-on-migrate: true
+    fail-on-missing-locations: true
+    locations: classpath:db/migration
   jpa:
+    open-in-view: false
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate         # Hibernate only checks the schema; it never creates or alters it
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
   security:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          # the exact iss of the accepted tokens, i.e. Keycloak's public address
+          issuer-uri: ${USER_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
+          audiences: ${USER_JWT_AUDIENCE:user-service}   # required in every token's aud claim
 server:
   port: 8081
 eureka:
   client:
     service-url:
       defaultZone: http://localhost:8761/eureka
+user:
+  bootstrap:
+    # Opt-in, one-time initialization of the first administrator; see README.md. Empty = disabled.
+    admin-subject: ${USER_BOOTSTRAP_ADMIN_SUBJECT:}
+  security:
+    # Time-outs of the JWT decoder's calls to Keycloak (discovery and signing keys); see README.md.
+    jwt-connect-timeout: ${USER_JWT_CONNECT_TIMEOUT:500ms}
+    jwt-read-timeout: ${USER_JWT_READ_TIMEOUT:1s}
+    frontend-client-id: ${USER_FRONTEND_CLIENT_ID:campride-web}   # azp of tokens that act for a person
+    driver-verification-client-id: ${USER_DRIVER_VERIFICATION_CLIENT_ID:carpooling-user-reader}
+  migration:
+    # One-time opt-in: verify, then baseline at version 1, a database created by the shared infra/mysql/init.sql.
+    # Disabled by default; back up the database first and turn it off again after the first successful start.
+    legacy-baseline: ${USER_MIGRATION_LEGACY_BASELINE:false}
+logging:
+  level:
+    # it logs the database's error text, which quotes row values ("Duplicate entry '<email>'")
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
