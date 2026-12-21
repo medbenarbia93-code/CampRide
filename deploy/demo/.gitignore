@@ -1,0 +1,9 @@
+# Tout ce que l'outil génère localement : secrets, realm de développement, jars, journaux, état d'exécution.
+/.env
+/.env.*
+/gen/
+/build/
+/logs/
+/run/
+__pycache__/
+*.pyc

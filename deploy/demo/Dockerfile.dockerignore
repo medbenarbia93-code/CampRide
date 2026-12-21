@@ -1,0 +1,3 @@
+# Contexte de build = ./build : uniquement les jars. Rien d'autre ne doit y entrer (ni .env, ni gen/, ni journaux).
+*
+!*.jar
