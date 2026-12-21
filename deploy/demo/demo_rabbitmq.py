@@ -158,7 +158,8 @@ def main():
     check("Carpooling n'a pas été redémarré (même conteneur, même démarrage)",
           L.inspect("carpooling", "{{.State.StartedAt}}") == carp_started and L.inspect("carpooling", "{{.RestartCount}}") == carp_restarts,
           f"redémarrages={carp_restarts}")
-    conns = rmq("GET", "/connections")[1] or []
+    # l'API de gestion rafraîchit sa liste de connexions avec un léger retard : attendre au lieu de lire immédiatement
+    conns = L.wait(40, lambda: rmq("GET", "/connections")[1], 2) or []
     check("Carpooling s'est reconnecté automatiquement à RabbitMQ", len(conns) >= 1, f"{len(conns)} connexion(s) AMQP")
     time.sleep(6)
     msgs = []

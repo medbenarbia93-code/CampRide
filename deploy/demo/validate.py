@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validation de l'environnement conteneurisé (projet campride-demo) UNIQUEMENT : chaque appel vise un port publié par un
-conteneur campride-demo-* (voir ports.env) ; aucun processus de la machine hôte n'est contacté.
+conteneur du projet (voir ports.env) ; aucun processus de la machine hôte n'est contacté.
   ./validate.py            scénarios complets (enregistre un état dans run/state.json)
   ./validate.py persist    après stop.sh puis up.sh : données, realm et file ont survécu
 N'affiche aucun jeton, mot de passe ou secret."""
@@ -87,7 +87,7 @@ def rmq(method, path, body=None):
 
 
 def guard():
-    """Pas de repli silencieux : chaque port visé doit être publié par un conteneur campride-demo-*."""
+    """Pas de repli silencieux : chaque port visé doit être publié par un conteneur du projet."""
     title("0. Garde-fou : la cible est bien l'environnement conteneurisé")
     want = {C["P_GATEWAY"]: pkce.PROJECT + "-gateway", C["P_CARPOOLING"]: pkce.PROJECT + "-carpooling", C["P_EUREKA"]: pkce.PROJECT + "-eureka",
             C["P_KC"]: pkce.PROJECT + "-keycloak", C["P_RMQ_UI"]: pkce.PROJECT + "-rabbitmq", C["P_USER"]: pkce.PROJECT + "-user-service"}
@@ -95,7 +95,7 @@ def guard():
     for port, name in want.items():
         out = subprocess.run(["docker", "port", name], capture_output=True, text=True).stdout
         ok &= f":{port}" in out
-    check("Ports visés publiés par les conteneurs campride-demo-* uniquement", ok)
+    check("Ports visés publiés par les conteneurs du projet uniquement", ok)
     names = ("mysql", "rabbitmq", "keycloak", "eureka", "user-service", "carpooling", "gateway")
     health = {n: subprocess.run(["docker", "inspect", "-f", "{{.State.Health.Status}}", pkce.PROJECT + "-" + n], capture_output=True, text=True).stdout.strip() for n in names}
     check("Les 7 conteneurs sont healthy", all(v == "healthy" for v in health.values()), ",".join(k for k, v in health.items() if v != "healthy"))

@@ -113,7 +113,7 @@ def main():
         fd = os.open(OUT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(f"BOOKING_CLIENT_ID={CLIENT}\nBOOKING_CLIENT_SECRET={secret}\n")
-        print("secret stored in env/booking-service.env (0600)")
+        print("secret stored in deploy/demo/gen/booking-service.env (0600)")
     os.chmod(OUT, 0o600)
     print("booking-service simulator client ready")
 

@@ -37,8 +37,9 @@ git clone <dépôt> && cd CampRide && git checkout integration/campride-demo
 4. crée le client simulateur du Booking Service, démarre User Service (Flyway), applique la graine, initialise l'administrateur (une fois) ;
 5. démarre Carpooling et la Passerelle puis attend que celle-ci route réellement vers Carpooling.
 
-Durées mesurées (macOS, 8 CPU) : premier démarrage compilation comprise ≈ 1,5 à 2 min avec JDK/Maven locaux (≈ 5 min en
-mode Docker avec un cache Maven vide) ; démarrages suivants : 5 s si tout tourne, ≈ 40 s après un arrêt.
+Durées mesurées (macOS, 8 CPU, Docker 3,9 Go) : premier démarrage depuis un clone neuf, compilation en mode Docker avec
+cache Maven déjà rempli : **124 s** (dont 22 s de compilation et d'images) ; avec un cache Maven vide : environ 5 min de plus
+(téléchargements) ; démarrages suivants : 5 s si tout tourne, 40 à 47 s après un arrêt.
 
 ### Modes de compilation
 
