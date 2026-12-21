@@ -15,4 +15,4 @@ if [ -z "${ROLESYNC_CLASSPATH:-}" ]; then
   fi
   ROLESYNC_CLASSPATH="$(cat "$cache")"
 fi
-exec java -cp "$ROLESYNC_CLASSPATH" tools/role-sync/RoleSync.java "$@"
+exec java -cp "$ROLESYNC_CLASSPATH" "tools/role-sync/${ROLESYNC_MAIN:-RoleSync}.java" "$@"
