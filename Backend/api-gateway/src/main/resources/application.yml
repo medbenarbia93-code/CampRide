@@ -7,26 +7,63 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          # The exact "iss" of the accepted tokens (Keycloak's public address), no trailing slash. Configurable per
+          # environment. The signing keys are fetched lazily: the Gateway starts, and /actuator/health answers, while
+          # Keycloak is down. The audience is NOT checked here: each service validates its own "aud".
+          issuer-uri: ${GATEWAY_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
   cloud:
     gateway:
+      # No automatic "/<service-id>/**" routes: they would expose every endpoint of every registered service,
+      # including the internal ones. Only the routes below exist.
+      discovery:
+        locator:
+          enabled: false
+      httpclient:
+        connect-timeout: 2000
+      default-filters:
+        # a downstream that adds its own CORS headers must not duplicate the ones of the Gateway
+        - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials Vary, RETAIN_FIRST
+      # Routes are evaluated by "order" (lowest first). Most specific first: a nested path (a resource that belongs
+      # to another service than its parent) must precede the generic route of its parent.
       routes:
+        # ---- nested paths, owned by another service than their parent segment ---------------------------------
+        - id: carpooling-user-vehicles       # /api/utilisateurs/{id}/vehicules -> Carpooling (not User)
+          uri: lb://carpooling-service
+          order: -50
+          predicates:
+            - Path=/api/utilisateurs/{id}/vehicules
+        - id: booking-user-reservations      # /api/utilisateurs/{id}/reservations -> Booking (not User)
+          uri: lb://booking-service
+          order: -50
+          predicates:
+            - Path=/api/utilisateurs/{id}/reservations
+        - id: payment-reservation-payment    # /api/reservations/{id}/paiement -> Payment (not Booking)
+          uri: lb://payment-service
+          order: -50
+          predicates:
+            - Path=/api/reservations/{id}/paiement
+        - id: equipment-outing-needs         # /api/sorties/{id}/besoins-materiel/** -> Equipment (not Camping)
+          uri: lb://equipment-service
+          order: -50
+          predicates:
+            - Path=/api/sorties/{id}/besoins-materiel,/api/sorties/{id}/besoins-materiel/**
+        # ---- generic routes -------------------------------------------------------------------------------------
         - id: user-service
           uri: lb://user-service
           predicates:
-            - Path=/api/utilisateurs/**
+            - Path=/api/utilisateurs,/api/utilisateurs/**
         - id: carpooling-service
           uri: lb://carpooling-service
           predicates:
-            - Path=/api/trajets/**,/api/vehicules/**
+            - Path=/api/trajets,/api/trajets/**,/api/vehicules,/api/vehicules/**
         - id: booking-service
           uri: lb://booking-service
           predicates:
-            - Path=/api/reservations/**
+            - Path=/api/reservations,/api/reservations/**
         - id: camping-service
           uri: lb://camping-service
           predicates:
-            - Path=/api/sorties/**,/api/lieux/**
+            - Path=/api/sorties,/api/sorties/**,/api/lieux,/api/lieux/**
         - id: equipment-service
           uri: lb://equipment-service
           predicates:
@@ -34,12 +71,34 @@ spring:
         - id: payment-service
           uri: lb://payment-service
           predicates:
-            - Path=/api/paiements/**
+            - Path=/api/paiements,/api/paiements/**
         - id: communication-service
           uri: lb://communication-service
           predicates:
-            - Path=/api/conversations/**,/api/notifications/**
+            - Path=/api/conversations,/api/conversations/**,/api/notifications,/api/notifications/**
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+campride:
+  gateway:
+    cors:
+      # Exact origins only (never "*"). Comma-separated; set the real front-end origin(s) per environment.
+      allowed-origins: ${GATEWAY_CORS_ALLOWED_ORIGINS:http://localhost:4200}
+    security:
+      # Paths additionally open to anonymous GET requests (Ant-style, comma-separated). Empty by default: only
+      # GET /api/trajets and GET /api/trajets/{id} are public.
+      extra-public-get-paths: ${GATEWAY_EXTRA_PUBLIC_GET_PATHS:}
+# Tokens are credentials: never raise these to DEBUG/TRACE in a shared environment (headers would be logged).
+logging:
+  level:
+    org.springframework.cloud.gateway: INFO
+    org.springframework.security: WARN
