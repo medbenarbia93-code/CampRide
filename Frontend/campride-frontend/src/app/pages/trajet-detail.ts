@@ -5,17 +5,18 @@ import { Router } from '@angular/router';
 import { Api } from '../core/api';
 import { AuthService } from '../core/auth';
 import { cleDeReservation, oublierCle, refusDefinitif } from '../core/idempotence';
+import { LibellePipe } from '../core/libelle';
 import { Trajet } from '../core/models';
 import { Tache } from '../core/tache';
 
 @Component({
-  imports: [DatePipe, DecimalPipe, FormsModule],
+  imports: [DatePipe, DecimalPipe, FormsModule, LibellePipe],
   template: `
     @if (tache.erreur()) { <p class="erreur" role="alert">{{ tache.erreur() }}</p> }
     @if (trajet(); as t) {
       <header class="titre">
         <h1>{{ t.depart }} → {{ t.destination }}</h1>
-        <span class="etiquette">{{ t.statut }}</span>
+        <span class="etiquette">{{ t.statut | libelle }}</span>
       </header>
       <p>{{ t.dateDepart | date: 'd MMMM y, HH:mm' }} · {{ t.vehiculeMarque }} {{ t.vehiculeModele }}</p>
       <p>{{ t.prixParPlace | number: '1.2-2' }} TND par place · {{ t.placesDisponibles }} sur {{ t.placesTotales }} disponible(s)</p>

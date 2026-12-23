@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -119,7 +120,10 @@ public class BlocagePlacesServiceImpl implements IBlocagePlacesService {
         }
     }
 
-    private static BlocageResponseDTO toDto(BlocagePlaces b) {
-        return new BlocageResponseDTO(b.getId(), b.getExpireAt(), b.getPrixTotal());
+    /** The column is in this machine's zone, the answer in UTC: Booking may run in another zone. */
+    private BlocageResponseDTO toDto(BlocagePlaces b) {
+        LocalDateTime expireAt = b.getExpireAt().atZone(clock.getZone())
+                .withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+        return new BlocageResponseDTO(b.getId(), expireAt, b.getPrixTotal());
     }
 }

@@ -4,11 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Api } from '../core/api';
 import { AuthService } from '../core/auth';
+import { LibellePipe } from '../core/libelle';
 import { Sortie, Trajet, TrajetSaisie, Vehicule } from '../core/models';
 import { Tache } from '../core/tache';
 
 @Component({
-  imports: [DatePipe, DecimalPipe, FormsModule, RouterLink],
+  imports: [DatePipe, DecimalPipe, FormsModule, LibellePipe, RouterLink],
   template: `
     <h1>Covoiturage</h1>
     @if (tache.erreur()) { <p class="erreur" role="alert">{{ tache.erreur() }}</p> }
@@ -23,7 +24,7 @@ import { Tache } from '../core/tache';
         <li class="carte">
           <h2><a [routerLink]="['/trajets', t.id]">{{ t.depart }} → {{ t.destination }}</a></h2>
           <p>{{ t.dateDepart | date: 'd MMMM y, HH:mm' }}</p>
-          <p>{{ t.prixParPlace | number: '1.2-2' }} TND · {{ t.placesDisponibles }} place(s) · {{ t.statut }}</p>
+          <p>{{ t.prixParPlace | number: '1.2-2' }} TND · {{ t.placesDisponibles }} place(s) · {{ t.statut | libelle }}</p>
         </li>
       } @empty {
         @if (!tache.erreur()) { <li>Aucun trajet trouvé.</li> }

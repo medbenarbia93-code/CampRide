@@ -3,21 +3,23 @@ import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Api } from '../core/api';
 import { AuthService } from '../core/auth';
+import { LibellePipe } from '../core/libelle';
 import { Paiement, Reservation } from '../core/models';
 import { Tache } from '../core/tache';
 
 @Component({
-  imports: [DatePipe, DecimalPipe, RouterLink],
+  imports: [DatePipe, DecimalPipe, LibellePipe, RouterLink],
   template: `
     <h1>Mes réservations</h1>
     @if (tache.erreur()) { <p class="erreur" role="alert">{{ tache.erreur() }}</p> }
     <ul class="cartes">
+      <!-- createdAt : UTC sans suffixe -->
       @for (r of reservations(); track r.id) {
         <li class="carte">
           <h2><a [routerLink]="['/trajets', r.trajetId]">{{ r.nombrePlaces }} place(s) · {{ r.montantTotal | number: '1.2-2' }} TND</a></h2>
-          <p>{{ r.createdAt | date: 'd MMM y, HH:mm' }} · {{ libelle[r.statut] }}</p>
+          <p>{{ r.createdAt + 'Z' | date: 'd MMM y, HH:mm' }} · {{ libelle[r.statut] }}</p>
           @if (paiements()[r.id]; as p) {
-            <p class="discret">Paiement {{ p.statut }} : {{ p.montant | number: '1.2-2' }} {{ p.devise }}</p>
+            <p class="discret">Paiement {{ p.statut | libelle }} : {{ p.montant | number: '1.2-2' }} {{ p.devise }}</p>
             @for (remboursement of p.remboursements ?? []; track $index) {
               <p class="discret">Remboursé : {{ remboursement.montant | number: '1.2-2' }} {{ p.devise }}</p>
             }

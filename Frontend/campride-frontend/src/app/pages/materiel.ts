@@ -20,7 +20,7 @@ import { Tache, pseudonyme } from '../core/tache';
           @else { il manque {{ b.quantiteRestante }} sur {{ b.quantiteRequise }} {{ b.unite }} }
           @for (c of b.contributions; track c.id) {
             <div class="discret">
-              {{ nom(c.utilisateurId) }} apporte {{ c.quantiteProposee }}
+              {{ nom(c.utilisateurId) }} {{ c.utilisateurId === auth.userId() ? 'apportez' : 'apporte' }} {{ c.quantiteProposee }}
               @if (c.utilisateurId === auth.userId() && active()) {
                 <button type="button" class="lien" (click)="agir(api.retirerContribution(c.id))">Retirer</button>
               }
@@ -28,7 +28,7 @@ import { Tache, pseudonyme } from '../core/tache';
           }
           @if (participant() && active() && b.statut === 'OUVERT') {
             <form class="ligne" (ngSubmit)="contribuer(b)">
-              <input type="number" min="1" [max]="b.quantiteRestante" required aria-label="Quantité"
+              <input type="number" min="1" [max]="b.quantiteRestante" required [attr.aria-label]="'Quantité apportée : ' + b.nom"
                      [name]="'q' + b.id" [(ngModel)]="quantites[b.id]" />
               <button type="submit" [disabled]="tache.enCours() || !quantites[b.id]">J’apporte</button>
             </form>

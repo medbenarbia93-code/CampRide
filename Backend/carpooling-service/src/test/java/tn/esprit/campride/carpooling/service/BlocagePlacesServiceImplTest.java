@@ -36,13 +36,14 @@ import org.springframework.context.annotation.Import;
 @Import({BlocagePlacesServiceImpl.class, BlocageExpirationService.class, ValidationAutoConfiguration.class})
 class BlocagePlacesServiceImplTest {
 
+    private static final ZoneId TUNIS = ZoneId.of("Africa/Tunis"); // UTC+1 all year
     static final LocalDateTime NOW = LocalDateTime.of(2030, 1, 1, 10, 0);
 
     @TestConfiguration
     static class FixedClockConfig {
         @Bean
         Clock clock() {
-            return Clock.fixed(NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
+            return Clock.fixed(NOW.atZone(TUNIS).toInstant(), TUNIS);
         }
     }
 
@@ -98,7 +99,7 @@ class BlocagePlacesServiceImplTest {
 
         assertThat(r.cree()).isTrue();
         assertThat(r.blocage().getPrixTotal()).isEqualByComparingTo("37.50");
-        assertThat(r.blocage().getExpireAt()).isEqualTo(NOW.plusMinutes(15));
+        assertThat(r.blocage().getExpireAt()).as("answered in UTC").isEqualTo(NOW.minusHours(1).plusMinutes(15));
         BlocagePlaces saved = blocageRepository.findById(r.blocage().getBlocageId()).orElseThrow();
         assertThat(saved.getStatut()).isEqualTo(StatutBlocage.ACTIF);
         assertThat(saved.getPrixTotal()).isEqualByComparingTo("37.50");

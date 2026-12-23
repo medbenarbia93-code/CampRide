@@ -4,11 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Api } from '../core/api';
 import { AuthService } from '../core/auth';
+import { LibellePipe } from '../core/libelle';
 import { Sortie } from '../core/models';
 import { Tache } from '../core/tache';
 
 @Component({
-  imports: [DatePipe, FormsModule, RouterLink],
+  imports: [DatePipe, FormsModule, LibellePipe, RouterLink],
   template: `
     <header class="titre">
       <h1>Sorties camping</h1>
@@ -29,7 +30,7 @@ import { Tache } from '../core/tache';
           <h2><a [routerLink]="['/sorties', s.id]">{{ s.titre }}</a></h2>
           <p>{{ s.lieu.nom }}, {{ s.lieu.region }}</p>
           <p>Du {{ s.dateDebut | date: 'd MMMM' }} au {{ s.dateFin | date: 'd MMMM y' }}</p>
-          <p class="discret">{{ s.placesRestantes }} place(s) sur {{ s.capaciteMax }} · {{ s.statut }}</p>
+          <p class="discret">{{ s.placesRestantes }} place(s) sur {{ s.capaciteMax }} · {{ s.statut | libelle }}</p>
         </li>
       } @empty {
         @if (!tache.enCours() && !tache.erreur()) { <li>Aucune sortie trouvée.</li> }

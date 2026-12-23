@@ -3,11 +3,12 @@ import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api } from '../core/api';
 import { AuthService } from '../core/auth';
+import { LibellePipe } from '../core/libelle';
 import { Profil } from '../core/models';
 import { Tache } from '../core/tache';
 
 @Component({
-  imports: [FormsModule],
+  imports: [FormsModule, LibellePipe],
   template: `
     <h1>Mon profil</h1>
     @if (tache.erreur()) { <p class="erreur" role="alert">{{ tache.erreur() }}</p> }
@@ -15,8 +16,8 @@ import { Tache } from '../core/tache';
       <dl>
         <dt>Nom</dt><dd>{{ p.prenom }} {{ p.nom }}</dd>
         <dt>E-mail</dt><dd>{{ p.email }}</dd>
-        <dt>Statut</dt><dd>{{ p.statut }}</dd>
-        <dt>Rôles</dt><dd>{{ p.roles.join(', ') }}</dd>
+        <dt>Statut</dt><dd>{{ p.statut | libelle }}</dd>
+        <dt>Rôles</dt><dd>@for (role of p.roles; track role; let dernier = $last) { {{ role | libelle }}{{ dernier ? '' : ', ' }} }</dd>
       </dl>
     } @else if (aInscrire()) {
       <p>Bienvenue {{ auth.nom() }} ! Terminez votre inscription CampRide : le téléphone est facultatif.</p>

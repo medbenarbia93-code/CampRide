@@ -4,18 +4,19 @@ import { Component, OnInit, computed, inject, input, signal } from '@angular/cor
 import { Router, RouterLink } from '@angular/router';
 import { Api } from '../core/api';
 import { AuthService } from '../core/auth';
+import { LibellePipe } from '../core/libelle';
 import { Participation, Sortie } from '../core/models';
 import { Tache, pseudonyme } from '../core/tache';
 import { Materiel } from './materiel';
 
 @Component({
-  imports: [DatePipe, RouterLink, Materiel],
+  imports: [DatePipe, LibellePipe, Materiel, RouterLink],
   template: `
     @if (tache.erreur()) { <p class="erreur" role="alert">{{ tache.erreur() }}</p> }
     @if (sortie(); as s) {
       <header class="titre">
         <h1>{{ s.titre }}</h1>
-        <span class="etiquette">{{ s.statut }}</span>
+        <span class="etiquette">{{ s.statut | libelle }}</span>
       </header>
       <p>{{ s.lieu.nom }}, {{ s.lieu.region }} · du {{ s.dateDebut | date: 'd MMMM' }} au {{ s.dateFin | date: 'd MMMM y' }}</p>
       <p>{{ s.description }}</p>
