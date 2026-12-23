@@ -16,7 +16,7 @@ public class SecurityConfig {
         return http.csrf(c -> c.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(a -> a
-                .requestMatchers("/actuator/health").permitAll()
+                .requestMatchers("/actuator/health","/actuator/health/liveness").permitAll()
                 .requestMatchers("/api/paiements/health/**").hasRole("ADMINISTRATEUR")
                 .requestMatchers(HttpMethod.GET,"/api/paiements","/api/paiements/").hasRole("ADMINISTRATEUR")
                 .requestMatchers(HttpMethod.GET,"/api/paiements/**","/api/reservations/*/paiement")

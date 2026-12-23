@@ -48,15 +48,20 @@ class PaymentEvents {
 
     @Scheduled(fixedDelay=1000)
     void dispatch() throws Exception {
-        var rows = db.query("SELECT event_id,routing_key,payload FROM payment_outbox ORDER BY seq LIMIT 50",
+        var rows = db.query("SELECT event_id,routing_key,payload FROM payment_outbox WHERE retry_at<=CURRENT_TIMESTAMP ORDER BY seq LIMIT 50",
                 (rs,i) -> new Pending(rs.getString(1),rs.getString(2),rs.getBytes(3)));
         for (var row : rows) {
             var msg = MessageBuilder.withBody(row.payload()).setContentType("application/json")
                     .setDeliveryMode(MessageDeliveryMode.PERSISTENT).setMessageId(row.id()).build();
             var confirmation = new CorrelationData();
             rabbit.send("campride.events",row.key(),msg,confirmation);
-            if (!confirmation.getFuture().get(5,TimeUnit.SECONDS).isAck() || confirmation.getReturned()!=null)
-                throw new IllegalStateException("Unconfirmed event " + row.id());
+            if (!confirmation.getFuture().get(5,TimeUnit.SECONDS).isAck() || confirmation.getReturned()!=null) {
+                // A missing binding must not starve unrelated deliveries or compensation.
+                db.update("UPDATE payment_outbox SET retry_at=? WHERE event_id=?",
+                        java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(10)),row.id());
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("Unrouted event {} retained for retry",row.key());
+                continue;
+            }
             db.update("DELETE FROM payment_outbox WHERE event_id=?",row.id());
         }
     }
