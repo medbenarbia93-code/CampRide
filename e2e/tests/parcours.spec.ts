@@ -96,7 +96,7 @@ test('8. le nouveau membre rejoint la sortie', async () => {
   await page.getByRole('link', { name: sortie }).click();
   await page.getByRole('button', { name: 'Rejoindre' }).click();
   await expect(page.getByRole('button', { name: 'Quitter la sortie' })).toBeVisible();
-  await expect(page.getByText('5 place(s) restante(s) sur 6')).toBeVisible();
+  await expect(page.getByText('4 place(s) restante(s) sur 6')).toBeVisible();
 });
 
 test('9-11. le conducteur ajoute un véhicule et publie un trajet lié à la sortie', async () => {
@@ -150,16 +150,17 @@ test('16. la notification de paiement arrive en direct', async () => {
 
 test('17-19. besoins en matériel, contribution et quantité restante', async () => {
   await organisateur.page.goto(urlSortie);
-  await organisateur.page.getByLabel('Objet').fill('Tente');
-  await organisateur.page.getByLabel('Quantité').fill('3');
+  await organisateur.page.getByLabel('Objet').fill('Jeu de cartes');
+  await organisateur.page.getByLabel('Quantité', { exact: true }).fill('3');
   await organisateur.page.getByRole('button', { name: 'Ajouter', exact: true }).click();
   await expect(organisateur.page.getByText(/il manque 3 sur 3/)).toBeVisible();
 
   await nouveau.page.goto(urlSortie);
-  await nouveau.page.getByLabel('Quantité').fill('2');
-  await nouveau.page.getByRole('button', { name: 'J’apporte' }).click();
+  const besoin = nouveau.page.getByRole('listitem').filter({ hasText: 'Jeu de cartes' });
+  await besoin.getByLabel('Quantité apportée').fill('2');
+  await besoin.getByRole('button', { name: 'J’apporte' }).click();
   await expect(nouveau.page.getByText(/il manque 1 sur 3/)).toBeVisible();
-  await expect(nouveau.page.getByText('Vous apporte 2')).toBeVisible();
+  await expect(nouveau.page.getByText('Vous apportez 2')).toBeVisible();
 });
 
 test('20-21. conversation de groupe entre deux comptes, fermée aux autres', async () => {
@@ -185,12 +186,16 @@ test('20-21. conversation de groupe entre deux comptes, fermée aux autres', asy
 test('22-25. annuler rend les places, rembourse une fois et prévient le membre', async () => {
   const { page } = nouveau;
   await page.goto('/reservations');
+  // l'heure affichée est l'heure tunisienne, pas celle des serveurs
+  const heures = [0, 1, 2].map((minutes) => new Date(Date.now() - minutes * 60_000)
+    .toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Tunis' }));
+  await expect(page.getByText(new RegExp(`(${heures.join('|')}) · Confirmée`))).toBeVisible();
   await page.getByRole('button', { name: 'Annuler' }).click();
   await page.getByRole('button', { name: 'Confirmer l’annulation' }).click();
   await expect(page.getByText('Annulée')).toBeVisible();
   await expect(async () => {
     await page.getByRole('button', { name: 'Voir le paiement' }).click();
-    await expect(page.getByText('Remboursé : 25,00 TND')).toHaveCount(1, { timeout: 2_000 });
+    await expect(page.getByText('Remboursé : 25,00 TND', { exact: true })).toHaveCount(1, { timeout: 2_000 });
   }).toPass();
   await expect(async () => {
     await page.goto(urlTrajet);

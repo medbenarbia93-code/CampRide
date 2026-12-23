@@ -8,6 +8,7 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
+    actionTimeout: 15_000,
     baseURL: process.env['E2E_URL'] ?? 'http://localhost:4200',
     // E2E_CHANNEL=chrome : Chrome installé ; sinon Chromium de Playwright (npx playwright install chromium)
     channel: process.env['E2E_CHANNEL'] || undefined,
