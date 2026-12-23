@@ -5,7 +5,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.UUID;
 
@@ -33,7 +32,7 @@ public class ProprieteDeSortie {
             sortie = camping.organisateur(sortieId);
         } catch (RuntimeException e) {
             if (estIntrouvable(e)) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Sortie introuvable");
+                throw new RefusPropriete(HttpStatus.NOT_FOUND, "Sortie introuvable");
             }
             log.warn("Camping Service unavailable: {}", e.getClass().getSimpleName());
             throw indisponible();
@@ -42,10 +41,10 @@ public class ProprieteDeSortie {
             throw indisponible();
         }
         if (!sortie.organizerId().equals(userId)) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul l'organisateur peut créer cette conversation");
+            throw new RefusPropriete(HttpStatus.FORBIDDEN, "Seul l'organisateur peut créer cette conversation");
         }
         if (!sortie.active()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Cette sortie est annulée ou terminée");
+            throw new RefusPropriete(HttpStatus.CONFLICT, "Cette sortie est annulée ou terminée");
         }
     }
 
@@ -60,8 +59,8 @@ public class ProprieteDeSortie {
         return false;
     }
 
-    private static ResponseStatusException indisponible() {
-        return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+    private static RefusPropriete indisponible() {
+        return new RefusPropriete(HttpStatus.SERVICE_UNAVAILABLE,
                 "La vérification de la sortie est indisponible");
     }
 }

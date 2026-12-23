@@ -114,7 +114,9 @@ class ApiTest extends AbstractSpringTest {
         // un organisateur d'une autre sortie, et même un administrateur, ne peuvent pas la créer
         mvc.perform(post("/api/conversations").with(user(UUID.randomUUID(), "ORGANISATEUR"))
                         .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                .andExpect(jsonPath("$.message").value("Seul l'organisateur peut créer cette conversation"));
         mvc.perform(post("/api/conversations").with(user(UUID.randomUUID(), "ADMINISTRATEUR"))
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isForbidden());
