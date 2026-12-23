@@ -49,7 +49,7 @@ Variables utiles (valeurs par défaut entre parenthèses) :
 | `COMMUNICATION_TOKEN_URI` | Point de terminaison des jetons, si différent de l'émetteur |
 | `SPRING_FLYWAY_BASELINE_ON_MIGRATE` (false) | `true` une seule fois pour adopter une base créée par `infra/mysql/init.sql` |
 
-Le schéma appartient à Flyway. Une base de développement créée auparavant par Hibernate (`ddl-auto=update`) doit être **recréée** : ne pas l'adopter avec l'option ci-dessus.
+Le schéma appartient à Flyway. Une base créée auparavant par Hibernate (`ddl-auto=update`) **n'est pas prise en charge** par ces migrations : ne pas l'adopter avec l'option ci-dessus, la conserver telle quelle et démarrer le service sur une base neuve.
 
 Tests : `mvn verify` (H2, sans MySQL / RabbitMQ / Keycloak). `mvn -Pmysql-it test` vérifie les migrations sur MySQL 8.4 avec `infra/mysql/init.sql` (nécessite Docker).
 
