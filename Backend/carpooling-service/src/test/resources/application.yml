@@ -1,0 +1,57 @@
+spring:
+  config:
+    import: ""
+  flyway:
+    enabled: false # H2 tests build their schema with Hibernate; migrations are tested on MySQL only
+  cloud:
+    config:
+      enabled: false
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 1000
+            read-timeout: 1500
+  datasource:
+    url: jdbc:h2:mem:carpooling_test;MODE=MySQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    open-in-view: false   # as in production: lazy loading outside a transaction fails here too
+    hibernate:
+      ddl-auto: create-drop
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          audiences: carpooling-service
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: false
+eureka:
+  client:
+    enabled: false
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 2
+        minimum-number-of-calls: 2
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 60s
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 3s
+carpooling:
+  blocages:
+    expiration:
+      enabled: false
+  outbox:
+    publisher:
+      enabled: false

@@ -3,31 +3,39 @@ package tn.esprit.campride.communication.domain;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
+import java.io.Serializable;
 import java.time.Instant;
 import java.util.UUID;
 
 /** Membre d'une conversation. userId = UUID utilisateur (pas de clé étrangère entre services). */
 @Entity
-@Table(name = "conversation_member",
-        uniqueConstraints = @UniqueConstraint(name = "uk_member", columnNames = {"conversation_id", "user_id"}))
+@Table(name = "conversation_participant")
+@IdClass(ConversationMember.Cle.class)
 @Getter
 @Setter
 @NoArgsConstructor
 public class ConversationMember {
 
-    @Id
-    private UUID id = UUID.randomUUID();
+    /** Clé composite (conversation, utilisateur) de la table partagée. */
+    public record Cle(UUID conversationId, UUID userId) implements Serializable {
+    }
 
-    @Column(name = "conversation_id", nullable = false)
+    @Id
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "conversation_id", nullable = false, length = 36)
     private UUID conversationId;
 
-    @Column(name = "user_id", nullable = false)
+    @Id
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "utilisateur_id", nullable = false, length = 36)
     private UUID userId;
 
     @Column(name = "joined_at", nullable = false)

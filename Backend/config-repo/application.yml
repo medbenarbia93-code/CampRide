@@ -4,3 +4,6 @@ management:
     web:
       exposure:
         include: health,info
+spring:
+  rabbitmq:
+    connection-timeout: 3s   # 60 s par défaut : un courtier disparu bloquerait les envois une minute

@@ -1,5 +1,7 @@
 package tn.esprit.campride.communication.domain;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -14,16 +16,19 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "notification",
-        indexes = @Index(name = "idx_notif_user_date", columnList = "user_id,created_at"))
+        indexes = @Index(name = "idx_notif_user_date", columnList = "destinataire_id,created_at"))
 @Getter
 @Setter
 @NoArgsConstructor
 public class Notification {
 
     @Id
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 36)
     private UUID id = UUID.randomUUID();
 
-    @Column(name = "user_id", nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "destinataire_id", nullable = false, length = 36)
     private UUID userId;
 
     /** Type de l'événement source, ex. PaymentSucceeded. */
@@ -33,16 +38,18 @@ public class Notification {
     @Column(nullable = false, length = 150)
     private String titre;
 
-    @Column(nullable = false, length = 500)
+    @Column(nullable = false, columnDefinition = "TEXT")
     private String contenu;
 
     @Column(nullable = false)
     private boolean lue = false;
 
-    @Column(name = "sortie_id")
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "sortie_id", length = 36)
     private UUID sortieId;
 
-    @Column(name = "event_id")
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "event_id", length = 36)
     private UUID eventId;
 
     @Column(name = "created_at", nullable = false)

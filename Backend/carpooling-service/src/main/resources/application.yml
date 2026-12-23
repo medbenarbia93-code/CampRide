@@ -1,25 +1,127 @@
 spring:
   application:
     name: carpooling-service
+  flyway:
+    # Flyway owns the schema (db/migration, applied before JPA starts); see "Migrations de base de données" in README.md
+    enabled: true
+    baseline-on-migrate: false   # a non-empty, unversioned schema is never adopted implicitly (see carpooling.migration)
+    clean-disabled: true
+    validate-on-migrate: true
+    fail-on-missing-locations: true
+    locations: classpath:db/migration
   config:
-    import: "optional:configserver:http://localhost:8888"
+    import: "optional:configserver:${CONFIG_SERVER_URI:http://localhost:8888}"
   datasource:
     url: jdbc:mysql://localhost:3306/carpooling_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}
     password: ${MYSQL_PASSWORD:campride}
+    hikari:
+      # Per-connection (session) row-lock wait; MySQL ignores the JPA lock timeout hint and would wait 50 s.
+      # Never touches the global setting. Requires MySQL: the H2 tests use their own datasource configuration.
+      connection-init-sql: SET SESSION innodb_lock_wait_timeout = ${CARPOOLING_LOCK_WAIT_SECONDS:5}
   jpa:
+    open-in-view: false     # else a request keeps its pooled connection while waiting on User Service
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate   # Hibernate only checks the schema; it never creates or alters it
+  cloud:
+    loadbalancer:
+      clients:
+        user-service:          # one request per lookup, no resend; other clients keep the load balancer's retry
+          retry:               # zero retries, not "enabled: false": OpenFeign 4.1.3 then fails every call (NPE)
+            max-retries-on-same-service-instance: 0
+            max-retries-on-next-service-instance: 0
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 3000
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    connection-timeout: 3s   # default 60s: a vanished broker would freeze the outbox for a minute
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: auto
+        # a failed message is never requeued: after 3 attempts in total it is rejected and dead-lettered
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 5s
   security:
     oauth2:
+      client:
+        registration:
+          user-service:          # this service's own account, used only to call User Service
+            authorization-grant-type: client_credentials
+            client-id: ${CARPOOLING_USER_SERVICE_CLIENT_ID:carpooling-user-reader}
+            client-secret: ${CARPOOLING_USER_SERVICE_CLIENT_SECRET:}   # no default: without it, publication answers 503
+            scope: ${CARPOOLING_USER_SERVICE_SCOPE:users.driver-verification.read}
+        provider:
+          user-service:
+            # follows the issuer; override where this service reaches Keycloak by another address (Docker)
+            token-uri: ${CARPOOLING_USER_SERVICE_TOKEN_URI:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token}
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          # the exact iss of the accepted tokens, i.e. Keycloak's public address
+          issuer-uri: ${CARPOOLING_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
+          audiences: ${CARPOOLING_JWT_AUDIENCE:carpooling-service}   # required in every token's aud claim
 server:
   port: 8082
 eureka:
   client:
     service-url:
       defaultZone: http://localhost:8761/eureka
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        ignore-exceptions:   # say nothing about User Service's health: unknown user, wrong OAuth configuration
+          - tn.esprit.campride.carpooling.client.UserServiceRejectionException
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 5s
+carpooling:
+  user-service:
+    token:                      # bounds on obtaining the service token
+      connect-timeout: PT1S
+      read-timeout: PT2S
+  migration:
+    # One-time opt-in: verify, then baseline at version 1, a database created by the shared infra/mysql/init.sql.
+    # Disabled by default; back up the database first and turn it off again after the first successful start.
+    legacy-baseline: ${CARPOOLING_MIGRATION_LEGACY_BASELINE:false}
+  security:
+    # Provisional: Booking Service's client-credentials token must carry the Keycloak scope
+    # "carpooling.blocages.write" (granted authority SCOPE_carpooling.blocages.write).
+    booking-service-authority: SCOPE_carpooling.blocages.write
+    booking-client-id: ${CARPOOLING_BOOKING_CLIENT_ID:booking-service}   # exact azp allowed to block seats
+  blocages:
+    expiration:
+      enabled: true
+      fixed-delay: PT30S   # ISO-8601 duration between two runs
+      batch-size: 100
+  outbox:
+    confirm-timeout: PT5S
+    claim-timeout: PT2M
+    retry:
+      initial-delay: PT5S
+      max-delay: PT15M
+    publisher:
+      enabled: true
+      fixed-delay: PT5S
+      batch-size: 50

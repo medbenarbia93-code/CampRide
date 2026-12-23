@@ -1,0 +1,420 @@
+{
+  "realm": "campride",
+  "enabled": true,
+  "sslRequired": "none",
+  "roles": {
+    "realm": [
+      {
+        "name": "MEMBRE"
+      },
+      {
+        "name": "CONDUCTEUR"
+      },
+      {
+        "name": "ORGANISATEUR"
+      },
+      {
+        "name": "ADMINISTRATEUR"
+      }
+    ],
+    "client": {
+      "carpooling-service": [
+        {
+          "name": "CONDUCTEUR"
+        }
+      ]
+    }
+  },
+  "clientScopes": [
+    {
+      "name": "basic",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "roles",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "client roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": {
+            "claim.name": "resource_access.${client_id}.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "carpooling-audience",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "carpooling-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "carpooling-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "other-audience",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "other-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "payment-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "carpooling.blocages.write",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": []
+    },
+    {
+      "name": "users.driver-verification.read",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": []
+    },
+    {
+      "name": "user-service-audience",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "user-service-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "user-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "carpooling-service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true
+    },
+    {
+      "clientId": "campride-web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "standardFlowEnabled": false,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "carpooling-audience"
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "booking-service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "standardFlowEnabled": false,
+      "publicClient": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "carpooling.blocages.write",
+        "carpooling-audience",
+        "other-audience"
+      ],
+      "secret": "__BOOKING_SECRET__",
+      "implicitFlowEnabled": false,
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false"
+      }
+    },
+    {
+      "clientId": "other-service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "standardFlowEnabled": false,
+      "publicClient": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "carpooling.blocages.write",
+        "carpooling-audience",
+        "other-audience"
+      ],
+      "secret": "__OTHER_SECRET__"
+    },
+    {
+      "clientId": "other-web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "standardFlowEnabled": false,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "carpooling.blocages.write",
+        "other-audience",
+        "carpooling-audience"
+      ]
+    },
+    {
+      "clientId": "no-basic-web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "standardFlowEnabled": false,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "defaultClientScopes": [
+        "roles",
+        "carpooling-audience"
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "short-lived-web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "standardFlowEnabled": false,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "carpooling-audience"
+      ],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "1"
+      }
+    },
+    {
+      "clientId": "carpooling-user-reader",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "fullScopeAllowed": true,
+      "publicClient": false,
+      "secret": "__READER_SECRET__",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "user-service-audience"
+      ],
+      "optionalClientScopes": [
+        "users.driver-verification.read"
+      ],
+      "attributes": {
+        "access.token.lifespan": "70",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false"
+      }
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "username": "membre",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "membre",
+      "email": "membre@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "MEMBRE"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "username": "conducteur",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "conducteur",
+      "email": "conducteur@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "MEMBRE",
+        "CONDUCTEUR"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "username": "conducteur2",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "conducteur2",
+      "email": "conducteur2@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "CONDUCTEUR"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "username": "organisateur",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "organisateur",
+      "email": "organisateur@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ORGANISATEUR"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "username": "administrateur",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "administrateur",
+      "email": "administrateur@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "ADMINISTRATEUR"
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "username": "clientrole",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "clientrole",
+      "email": "clientrole@campride.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__USER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "MEMBRE"
+      ],
+      "clientRoles": {
+        "carpooling-service": [
+          "CONDUCTEUR"
+        ]
+      }
+    }
+  ]
+}

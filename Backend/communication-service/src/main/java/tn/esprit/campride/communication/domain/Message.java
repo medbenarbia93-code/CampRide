@@ -1,5 +1,7 @@
 package tn.esprit.campride.communication.domain;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -13,7 +15,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "chat_message",
+@Table(name = "message",
         indexes = @Index(name = "idx_message_conv_date", columnList = "conversation_id,created_at"))
 @Getter
 @Setter
@@ -21,15 +23,19 @@ import java.util.UUID;
 public class Message {
 
     @Id
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 36)
     private UUID id = UUID.randomUUID();
 
-    @Column(name = "conversation_id", nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "conversation_id", nullable = false, length = 36)
     private UUID conversationId;
 
-    @Column(name = "sender_id", nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "expediteur_id", nullable = false, length = 36)
     private UUID senderId;
 
-    @Column(nullable = false, length = 2000)
+    @Column(nullable = false, columnDefinition = "TEXT")
     private String contenu;
 
     @Column(name = "created_at", nullable = false)

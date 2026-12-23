@@ -15,6 +15,12 @@
   <properties>
     <java.version>17</java.version>
     <spring-cloud.version>2023.0.3</spring-cloud.version>
+    <!-- integration test packages left out of compilation; each opt-in profile sets its own to "none" -->
+    <it.mysql.exclude>**/mysql/**</it.mysql.exclude>
+    <it.keycloak.exclude>**/keycloak/**</it.keycloak.exclude>
+    <!-- the full-stack tests need both: each profile lifts one of these two, and either one excludes them -->
+    <it.fullstack.without-mysql>**/fullstack/**</it.fullstack.without-mysql>
+    <it.fullstack.without-keycloak>**/fullstack/**</it.fullstack.without-keycloak>
   </properties>
   <dependencies>
     <dependency>
@@ -55,9 +61,23 @@
       <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
       <version>2.6.0</version>
     </dependency>
+    <!-- versions managed by Spring Boot -->
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-mysql</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.h2database</groupId>
+      <artifactId>h2</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -78,6 +98,104 @@
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <!-- Integration tests need Testcontainers; compiled only with -Pmysql-it and -Pkeycloak-it -->
+          <testExcludes>
+            <testExclude>${it.mysql.exclude}</testExclude>
+            <testExclude>${it.keycloak.exclude}</testExclude>
+            <testExclude>${it.fullstack.without-mysql}</testExclude>
+            <testExclude>${it.fullstack.without-keycloak}</testExclude>
+          </testExcludes>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- Opt-in, needs Docker: mvn -Pmysql-it test (H2 tests run first, then the MySQL ITs). -->
+    <profile>
+      <id>mysql-it</id>
+      <properties>
+        <!-- Docker Engine 29 rejects the API version used by the Spring Boot 3.3.5 default Testcontainers -->
+        <testcontainers.version>1.21.4</testcontainers.version>
+        <it.mysql.exclude>none</it.mysql.exclude>
+        <it.fullstack.without-mysql>none</it.fullstack.without-mysql>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>mysql</artifactId>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <!-- the default execution keeps running the H2 tests; this one adds the MySQL ITs (MySql*IT) -->
+              <execution>
+                <id>mysql-integration</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>**/MySql*IT.java</include>
+                  </includes>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!--
+      Opt-in, needs Docker: mvn -Pkeycloak-it test. A disposable Keycloak (version of docker-compose.yml) with the
+      test-only realm of src/test/resources/keycloak; runs the Keycloak*IT classes next to the H2 tests. May be
+      combined with mysql-it, which also compiles the full-stack tests (real Keycloak and real MySQL).
+    -->
+    <profile>
+      <id>keycloak-it</id>
+      <properties>
+        <testcontainers.version>1.21.4</testcontainers.version>
+        <it.keycloak.exclude>none</it.keycloak.exclude>
+        <it.fullstack.without-keycloak>none</it.fullstack.without-keycloak>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>testcontainers</artifactId>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>keycloak-integration</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>**/Keycloak*IT.java</include>
+                  </includes>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

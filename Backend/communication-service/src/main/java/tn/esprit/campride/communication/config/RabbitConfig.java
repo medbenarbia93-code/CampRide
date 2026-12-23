@@ -30,14 +30,14 @@ public class RabbitConfig {
     public static final String DLX = "campride.events.dlx";
     public static final String DLQ = "communication.events.dlq";
 
-    /** Les 11 événements consommés (slide 17). */
+    /** Les 11 événements de la slide 17 et refund.completed (contracts/CONTRACTS.md). */
     public static final List<String> ROUTING_KEYS = List.of(
             "ride.published", "ride.cancelled",
             "reservation.confirmed", "reservation.cancelled",
             "payment.succeeded", "payment.failed",
             "outing.created", "outing.changed",
             "participant.joined", "participant.left",
-            "contribution.updated");
+            "contribution.updated", "refund.completed");
 
     @Bean
     TopicExchange eventsExchange() {

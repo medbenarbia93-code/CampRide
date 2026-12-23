@@ -1,0 +1,9 @@
+# Garde-fou si ce dossier est un jour utilisé comme contexte : aucun secret ni donnée d'exécution.
+.env
+.env.*
+gen/
+logs/
+run/
+build/
+**/__pycache__
+*.pyc

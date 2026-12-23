@@ -1,8 +1,10 @@
 package tn.esprit.campride.communication;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import tn.esprit.campride.communication.domain.Notification;
 import tn.esprit.campride.communication.messaging.EventEnvelope;
 import tn.esprit.campride.communication.messaging.EventProcessor;
 import tn.esprit.campride.communication.repository.ConversationMemberRepository;
@@ -22,6 +24,7 @@ class EventProcessorTest extends AbstractSpringTest {
     @Autowired ConversationRepository conversations;
     @Autowired ConversationMemberRepository members;
     @Autowired NotificationRepository notifications;
+    @Autowired ObjectMapper mapper;
 
     private static EventEnvelope event(UUID eventId, String type, UUID userId, UUID sortieId, Map<String, Object> data) {
         return new EventEnvelope(eventId, type, Instant.now(), userId, null, sortieId, null, null, data);
@@ -101,5 +104,60 @@ class EventProcessorTest extends AbstractSpringTest {
         processor.process(event(UUID.randomUUID(), "SomethingElse", user, null, null), "something.else");
 
         assertThat(countFor(user)).isZero();
+    }
+
+    /** Désérialisation réelle : noms du contrat (outingId, tripId) comme anciens messages. */
+    private void publier(String routingKey, String json) throws Exception {
+        processor.process(mapper.readValue(json, EventEnvelope.class), routingKey);
+    }
+
+    @Test
+    void contractNamesAreReadAndOldRideMessagesNotifyTheDriver() throws Exception {
+        UUID driver = UUID.randomUUID(), outing = UUID.randomUUID(), trip = UUID.randomUUID();
+        EventEnvelope read = mapper.readValue("""
+                {"eventId":"%s","outingId":"%s","tripId":"%s","driverId":"%s"}
+                """.formatted(UUID.randomUUID(), outing, trip, driver), EventEnvelope.class);
+        assertThat(read.sortieId()).isEqualTo(outing);
+        assertThat(read.trajetId()).isEqualTo(trip);
+
+        publier("ride.published", """
+                {"eventId":"%s","occurredAt":"2026-12-14T10:15:30Z","tripId":"%s","driverId":"%s"}
+                """.formatted(UUID.randomUUID(), trip, driver));
+
+        assertThat(countFor(driver)).isEqualTo(1);
+    }
+
+    @Test
+    void paymentAndRefundNotifyThePassenger_reservationAlsoTheDriver() throws Exception {
+        UUID passenger = UUID.randomUUID(), driver = UUID.randomUUID();
+        publier("refund.completed", """
+                {"eventId":"%s","userId":"%s"}""".formatted(UUID.randomUUID(), passenger));
+        publier("reservation.cancelled", """
+                {"eventId":"%s","userId":"%s","recipients":["%s","%s"]}
+                """.formatted(UUID.randomUUID(), passenger, driver, passenger));
+
+        assertThat(countFor(passenger)).isEqualTo(2);
+        assertThat(countFor(driver)).isEqualTo(1);
+    }
+
+    @Test
+    void cancelledOutingNotifiesMembers_andContributionOnlyItsTargets() throws Exception {
+        UUID outing = UUID.randomUUID(), organizer = UUID.randomUUID(), guest = UUID.randomUUID(),
+                other = UUID.randomUUID();
+        processor.process(event(UUID.randomUUID(), "OutingCreated", organizer, outing, null), "outing.created");
+        processor.process(event(UUID.randomUUID(), "ParticipantJoined", guest, outing, null), "participant.joined");
+        processor.process(event(UUID.randomUUID(), "ParticipantJoined", other, outing, null), "participant.joined");
+        long before = countFor(other);
+
+        publier("contribution.updated", """
+                {"eventId":"%s","outingId":"%s","userId":"%s","recipients":["%s","%s"]}
+                """.formatted(UUID.randomUUID(), outing, guest, organizer, guest));
+        assertThat(countFor(other)).isEqualTo(before);
+
+        publier("outing.changed", """
+                {"eventId":"%s","outingId":"%s","data":{"titre":"Sortie","statut":"ANNULEE"}}
+                """.formatted(UUID.randomUUID(), outing));
+        assertThat(notifications.findByUserId(other, PageRequest.of(0, 50)).getContent())
+                .extracting(Notification::getTitre).contains("Sortie annulée");
     }
 }

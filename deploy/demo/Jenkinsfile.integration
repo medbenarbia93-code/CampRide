@@ -1,0 +1,49 @@
+// Intégration de l'application complète, depuis ce seul dépôt. Les pipelines de Payment et de Communication restent inchangés.
+// Agent dédié et de confiance : JDK 17, Maven, Node 24, Python 3, Bash et un Docker local (4 Go au moins, aucune autre
+// démonstration CampRide active). L'environnement porte le numéro du build ; ses volumes sont conservés à l'arrêt.
+pipeline {
+    agent { label 'campride-integration' }
+    options { disableConcurrentBuilds(); timeout(time: 60, unit: 'MINUTES'); timestamps() }
+    environment {
+        DEMO_BUILD = 'host'
+        DEMO_PROJECT = "campride-ci-${env.BUILD_NUMBER}"
+        NG_CLI_ANALYTICS = 'false'
+    }
+    stages {
+        stage('Tests') {
+            parallel {
+                stage('Plateforme') {
+                    steps { sh 'for s in api-gateway user-service eureka-server config-server; do mvn -B -q -f "Backend/$s/pom.xml" clean test; done' }
+                }
+                stage('Carpooling, Booking, Payment') {
+                    steps { sh 'for s in carpooling-service booking-service payment-service; do mvn -B -q -f "Backend/$s/pom.xml" clean test; done' }
+                }
+                stage('Camping, Equipment, Communication') {
+                    steps { sh 'for s in camping-service equipment-service communication-service; do mvn -B -q -f "Backend/$s/pom.xml" clean test; done' }
+                }
+                stage('Angular') {
+                    steps {
+                        dir('Frontend/campride-frontend') { sh 'npm ci --no-audit --no-fund && npm test -- --watch=false && npm run build' }
+                    }
+                }
+            }
+            post { always { junit allowEmptyResults: true, testResults: 'Backend/*/target/surefire-reports/TEST-*.xml' } }
+        }
+        stage('Migrations sur un vrai MySQL') {
+            steps { sh 'for s in carpooling camping equipment communication; do mvn -B -q -f "Backend/$s-service/pom.xml" -Pmysql-it test; done' }
+        }
+        stage('Déploiement complet') {
+            // un environnement neuf à chaque build : identifiants, bases et realm sont créés pour lui
+            steps { sh 'rm -rf deploy/demo/.env deploy/demo/gen deploy/demo/build && ./deploy/demo/build.sh && ./deploy/demo/up.sh && ./deploy/demo/status.sh' }
+        }
+        stage('Parcours et fiabilité') {
+            steps {
+                sh 'python3 deploy/demo/journey.py'
+                dir('e2e') { sh 'npm ci --no-audit --no-fund && npx playwright install chromium && npx playwright test' }
+                sh './deploy/demo/demo-fiabilite.sh'
+            }
+            post { always { archiveArtifacts allowEmptyArchive: true, artifacts: 'e2e/playwright-report/**' } }
+        }
+    }
+    post { always { sh './deploy/demo/stop.sh || true' } }
+}

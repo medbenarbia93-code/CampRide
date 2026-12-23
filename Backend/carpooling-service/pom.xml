@@ -15,6 +15,8 @@
   <properties>
     <java.version>17</java.version>
     <spring-cloud.version>2023.0.3</spring-cloud.version>
+    <!-- Keycloak integration tests need Docker; -Pkeycloak-it lifts this exclusion -->
+    <keycloak.test.exclude>**/keycloak/**</keycloak.test.exclude>
   </properties>
   <dependencies>
     <dependency>
@@ -43,6 +45,10 @@
       <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
     </dependency>
     <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-oauth2-client</artifactId>
+    </dependency>
+    <dependency>
       <groupId>org.springframework.cloud</groupId>
       <artifactId>spring-cloud-starter-netflix-eureka-client</artifactId>
     </dependency>
@@ -61,6 +67,16 @@
       <scope>test</scope>
     </dependency>
     <dependency>
+      <groupId>com.h2database</groupId>
+      <artifactId>h2</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.springframework.cloud</groupId>
       <artifactId>spring-cloud-starter-openfeign</artifactId>
     </dependency>
@@ -71,6 +87,15 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-amqp</artifactId>
+    </dependency>
+    <!-- versions managed by Spring Boot; automatic startup migration stays disabled (spring.flyway.enabled=false) -->
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-mysql</artifactId>
     </dependency>
   </dependencies>
   <dependencyManagement>
@@ -90,6 +115,176 @@
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <!-- MySQL integration tests need Testcontainers; they are only compiled with -Pmysql-it -->
+          <testExcludes>
+            <testExclude>**/mysql/**</testExclude>
+            <testExclude>${keycloak.test.exclude}</testExclude>
+          </testExcludes>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- Opt-in, needs Docker: mvn -Pmysql-it test (H2 tests run first, then the MySQL ITs). -->
+    <profile>
+      <id>mysql-it</id>
+      <properties>
+        <!-- Docker Engine 29 rejects the API version used by Testcontainers 1.19.x (Spring Boot 3.3.5 default) -->
+        <testcontainers.version>1.21.4</testcontainers.version>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>mysql</artifactId>
+          <scope>test</scope>
+        </dependency>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>junit-jupiter</artifactId>
+          <scope>test</scope>
+        </dependency>
+        <!-- the RabbitMq*IT sources share the mysql test package, so they are compiled here too (not run) -->
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>rabbitmq</artifactId>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-compiler-plugin</artifactId>
+            <configuration>
+              <testExcludes combine.self="override"/>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <!-- the default execution keeps running the H2 tests; this one adds the MySQL ITs (MySql*IT) -->
+              <execution>
+                <id>mysql-integration</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>**/MySql*IT.java</include>
+                  </includes>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!--
+      Opt-in, needs Docker: mvn -Prabbitmq-it test. Disposable RabbitMQ (same image as docker-compose.yml) and MySQL
+      containers; runs the RabbitMq*IT classes next to the H2 tests. May be combined with mysql-it
+      (mvn -Pmysql-it,rabbitmq-it test): each profile then runs its own ITs.
+    -->
+    <profile>
+      <id>rabbitmq-it</id>
+      <properties>
+        <testcontainers.version>1.21.4</testcontainers.version>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>rabbitmq</artifactId>
+          <scope>test</scope>
+        </dependency>
+        <!-- the outbox lives in MySQL: same disposable container and Flyway infrastructure as mysql-it -->
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>mysql</artifactId>
+          <scope>test</scope>
+        </dependency>
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>junit-jupiter</artifactId>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-compiler-plugin</artifactId>
+            <configuration>
+              <testExcludes combine.self="override"/>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>rabbitmq-integration</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>**/RabbitMq*IT.java</include>
+                  </includes>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!--
+      Opt-in, needs Docker: mvn -Pkeycloak-it test. A disposable Keycloak (same version as docker-compose.yml) with the
+      test-only realm in src/test/resources/keycloak; runs the Keycloak*IT classes next to the H2 tests. May be combined
+      with mysql-it and rabbitmq-it.
+    -->
+    <profile>
+      <id>keycloak-it</id>
+      <properties>
+        <testcontainers.version>1.21.4</testcontainers.version>
+        <keycloak.test.exclude>none</keycloak.test.exclude>
+      </properties>
+      <dependencies>
+        <!-- brings Testcontainers' GenericContainer -->
+        <dependency>
+          <groupId>org.testcontainers</groupId>
+          <artifactId>junit-jupiter</artifactId>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>keycloak-integration</id>
+                <phase>test</phase>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>**/Keycloak*IT.java</include>
+                  </includes>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

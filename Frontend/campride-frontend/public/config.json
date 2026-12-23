@@ -1,0 +1,6 @@
+{
+  "gatewayUrl": "http://localhost:18080",
+  "keycloakUrl": "http://localhost:18180",
+  "realm": "campride",
+  "clientId": "campride-web"
+}

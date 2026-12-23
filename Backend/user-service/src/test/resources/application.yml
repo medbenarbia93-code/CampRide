@@ -1,0 +1,31 @@
+# Docker-free tests: H2 with a Hibernate-generated schema. Migrations are tested on MySQL only (-Pmysql-it).
+spring:
+  config:
+    import: ""
+  cloud:
+    config:
+      enabled: false
+  flyway:
+    enabled: false
+  datasource:
+    url: jdbc:h2:mem:user_test;MODE=MySQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: create-drop
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8180/realms/campride   # never contacted unless a token is decoded
+          audiences: user-service
+eureka:
+  client:
+    enabled: false
+logging:
+  level:
+    # it logs the database's error text, which quotes row values ("Duplicate entry '<email>'")
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
