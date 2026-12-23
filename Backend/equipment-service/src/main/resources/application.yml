@@ -7,19 +7,80 @@ spring:
     url: jdbc:mysql://localhost:3306/equipment_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}
     password: ${MYSQL_PASSWORD:campride}
+  flyway:
+    # Flyway owns the schema. A database already filled by infra/mysql/init.sql has no history and is refused:
+    # adopt it once with SPRING_FLYWAY_BASELINE_ON_MIGRATE=true.
+    baseline-on-migrate: false
+    baseline-version: 0
+    clean-disabled: true
   jpa:
+    open-in-view: false
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
+  cloud:
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 3000
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        default-requeue-rejected: false   # after the retries: dead-letter queue
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1s
+          multiplier: 2
   security:
     oauth2:
+      client:
+        registration:
+          equipment-camping-reader:  # this service's own account, used only to ask Camping about participation
+            provider: keycloak
+            authorization-grant-type: client_credentials
+            client-id: equipment-camping-reader
+            client-secret: ${EQUIPMENT_CAMPING_CLIENT_SECRET:}   # no default: without it, writes answer 503
+            scope: camping.participations.read
+        provider:
+          keycloak:
+            # override where this service reaches Keycloak by another address than the public issuer (Docker)
+            token-uri: ${EQUIPMENT_TOKEN_URI:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token}
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          issuer-uri: ${EQUIPMENT_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
+          audiences: ${EQUIPMENT_JWT_AUDIENCE:equipment-service}   # required in every token's aud claim
 server:
   port: 8085
 eureka:
   client:
     service-url:
       defaultZone: http://localhost:8761/eureka
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        ignore-exceptions:      # an unknown user says nothing about User Service's health
+          - feign.FeignException$NotFound
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 5s
