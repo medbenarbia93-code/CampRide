@@ -20,6 +20,14 @@
 - **Appelé par** : la Gateway uniquement.
 - **Publie** : PaymentRequested, ReservationConfirmed, ReservationCancelled.
 - **Consomme** : PaymentSucceeded, PaymentFailed, RideCancelled.
-- **Si un service appelé est indisponible** : Si Carpooling est indisponible : circuit breaker Resilience4j puis 503, aucune réservation créée, aucun paiement lancé. Si Booking est arrêté, les événements PaymentSucceeded, PaymentFailed et RideCancelled attendent dans sa file durable et sont traités au redémarrage.
+- **Si un service appelé est indisponible** : Si Carpooling est indisponible : délais Feign bornés puis 503, aucune réservation créée, aucun paiement lancé. Si Booking est arrêté, les événements PaymentSucceeded, PaymentFailed et RideCancelled attendent dans sa file durable et sont traités au redémarrage.
 
-> État : projet Spring Boot initialisé (pas de logique métier à ce stade).
+## Intégration F3
+
+Le service enregistre les réservations et leur historique dans MySQL avec Flyway et JDBC. Un appel OpenFeign authentifié demande le blocage des places avant la transaction locale. Le client doit fournir un en-tête Idempotency-Key (UUID) et un corps JSON contenant trajetId (UUID) et nombrePlaces (entier positif). Une répétition identique retourne 200. Une réutilisation de la clé avec un autre trajet ou une autre quantité retourne 409. Le propriétaire est le sujet du jeton campride-web, rôle MEMBRE, audience booking-service.
+
+Configurer BOOKING_CLIENT_SECRET, BOOKING_TOKEN_URI, BOOKING_KEYCLOAK_ISSUER_URI et les paramètres Spring de la base, de RabbitMQ et d’Eureka. L’identité booking-service demande carpooling.blocages.write. Les horaires de blocage sont interprétés en UTC.
+
+Les changements sont enregistrés avec leurs événements sortants. La file booking.events reçoit payment.succeeded, payment.failed et ride.cancelled. La table booking_outbox conserve les messages sans confirmation. Le traitement périodique expire les réservations en attente. Les délais tardifs et les refus de confirmation côté Carpooling nécessitent encore une réconciliation de bout en bout.
+
+Les tests Maven ordinaires utilisent H2. Le scénario optionnel FinanceJourneyIT est lancé par deploy/demo/test-finance.py dans un assemblage des branches. Les migrations supposent une base vide ou déjà suivie par Flyway. Ne pas réinitialiser une ancienne base pour les appliquer.
