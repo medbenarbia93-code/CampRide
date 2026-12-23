@@ -21,7 +21,7 @@ class BookingConfig {
     @Bean SecurityFilterChain api(HttpSecurity http) throws Exception {
         return http.csrf(c -> c.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(a -> a.requestMatchers("/actuator/health").permitAll()
+            .authorizeHttpRequests(a -> a.requestMatchers("/actuator/health","/actuator/health/liveness").permitAll()
                 .requestMatchers("/api/**").authenticated().anyRequest().denyAll())
             .oauth2ResourceServer(o -> o.jwt(j -> {})).build();
     }
