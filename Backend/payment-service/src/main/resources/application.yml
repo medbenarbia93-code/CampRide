@@ -7,15 +7,29 @@ spring:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/payment_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}
     password: ${MYSQL_PASSWORD:campride}
+  sql:
+    init:
+      mode: never
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: none
   rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        retry:
+          enabled: true
+          max-attempts: 4
+        default-requeue-rejected: false
     host: ${RABBITMQ_HOST:localhost}
   security:
     oauth2:
       resourceserver:
         jwt:
+          audiences: payment-service
           issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
 server:
   port: 8086

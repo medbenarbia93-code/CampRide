@@ -184,7 +184,7 @@ public class PaiementService {
 
     @Transactional
     public RemboursementResponse creerRemboursement(String paiementId, RemboursementRequest request) {
-        Paiement paiement = paiementRepository.findById(paiementId)
+        Paiement paiement = paiementRepository.lockById(paiementId)
                 .orElseThrow(() -> new ResourceNotFoundException("Paiement non trouvé avec id: " + paiementId));
 
         if (paiement.getStatut() != StatutPaiement.REUSSI &&

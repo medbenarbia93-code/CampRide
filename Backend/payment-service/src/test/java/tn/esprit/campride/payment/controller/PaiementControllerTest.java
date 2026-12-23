@@ -31,6 +31,24 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(PaiementController.class)
 @Import(SecurityConfig.class)
 class PaiementControllerTest {
+    @MockBean org.springframework.security.oauth2.jwt.JwtDecoder decoder;
+
+    @Test void anonymousAndMemberCannotMutate() throws Exception {
+        mockMvc.perform(delete("/api/paiements/pay-1")).andExpect(status().isUnauthorized());
+        mockMvc.perform(delete("/api/paiements/pay-1").with(
+            org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("other")
+                .roles("MEMBRE"))).andExpect(status().isForbidden());
+    }
+
+    @Test void reservationLookupChecksOwner() throws Exception {
+        when(paiementService.getPaiementsByReservation("res-1")).thenReturn(List.of(sampleResponse()));
+        for (String name : List.of("user-1","other")) {
+            mockMvc.perform(get("/api/reservations/res-1/paiement").with(
+                org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(name)
+                .roles("MEMBRE"))).andExpect(status().is(name.equals("user-1") ? 200 : 404));
+        }
+    }
+
 
     @Autowired
     private MockMvc mockMvc;
@@ -54,6 +72,7 @@ class PaiementControllerTest {
         return r;
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void postPaiement_createsOnPaymentLink() throws Exception {
         PaiementRequest req = new PaiementRequest(
@@ -68,6 +87,7 @@ class PaiementControllerTest {
                 .andExpect(jsonPath("$.statut").value("REUSSI"));
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void getAllPaiements_returnsOkOnPaymentLink() throws Exception {
         when(paiementService.getAllPaiements()).thenReturn(List.of(sampleResponse()));
@@ -77,6 +97,7 @@ class PaiementControllerTest {
                 .andExpect(jsonPath("$[0].id").value("pay-1"));
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void getPaiementById_returnsOkWhenFound() throws Exception {
         when(paiementService.getPaiementById("pay-1")).thenReturn(Optional.of(sampleResponse()));
@@ -86,6 +107,7 @@ class PaiementControllerTest {
                 .andExpect(jsonPath("$.id").value("pay-1"));
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void putPaiement_updatesAndReturnsOk() throws Exception {
         PaiementUpdateRequest update = new PaiementUpdateRequest();
@@ -102,6 +124,7 @@ class PaiementControllerTest {
                 .andExpect(jsonPath("$.montant").value(120.00));
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void patchStatut_updatesStatus() throws Exception {
         PaiementResponse updated = sampleResponse();
@@ -115,6 +138,7 @@ class PaiementControllerTest {
                 .andExpect(jsonPath("$.statut").value("REMBOURSE"));
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void deletePaiement_returnsNoContent() throws Exception {
         doNothing().when(paiementService).deletePaiement("pay-1");
@@ -123,6 +147,7 @@ class PaiementControllerTest {
                 .andExpect(status().isNoContent());
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void deletePaiement_returns404WhenMissing() throws Exception {
         doThrow(new ResourceNotFoundException("Not found")).when(paiementService).deletePaiement("missing");
@@ -131,20 +156,23 @@ class PaiementControllerTest {
                 .andExpect(status().isNotFound());
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void getRemboursements_returnsList() throws Exception {
         RemboursementResponse remb = new RemboursementResponse(
                 "remb-1", "pay-1", new BigDecimal("50.00"), "Test", StatutRemboursement.TERMINE);
         when(paiementService.getRemboursementsByPaiement("pay-1")).thenReturn(List.of(remb));
 
+        when(paiementService.getPaiementById("pay-1")).thenReturn(java.util.Optional.of(sampleResponse()));
         mockMvc.perform(get("/api/paiements/pay-1/remboursements"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value("remb-1"));
     }
 
+    @org.springframework.security.test.context.support.WithMockUser(roles="ADMINISTRATEUR")
     @Test
     void rootGeneralPage_isNotExposed() throws Exception {
-        mockMvc.perform(get("/"))
+        mockMvc.perform(get("/").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.anonymous()))
                 .andExpect(status().isUnauthorized());
     }
 }

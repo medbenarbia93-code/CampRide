@@ -150,7 +150,7 @@ class PaiementServiceTest {
     @Test
     void creerRemboursement_partialRefundUpdatesStatus() {
         RemboursementRequest request = new RemboursementRequest(new BigDecimal("40.00"), "Annulation partielle");
-        when(paiementRepository.findById("pay-1")).thenReturn(Optional.of(samplePaiement));
+        when(paiementRepository.lockById("pay-1")).thenReturn(Optional.of(samplePaiement));
         when(remboursementRepository.save(any(Remboursement.class))).thenAnswer(inv -> inv.getArgument(0));
         when(paiementRepository.save(any(Paiement.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -163,7 +163,7 @@ class PaiementServiceTest {
     @Test
     void creerRemboursement_exceedingAmountThrows() {
         RemboursementRequest request = new RemboursementRequest(new BigDecimal("200.00"), "Trop élevé");
-        when(paiementRepository.findById("pay-1")).thenReturn(Optional.of(samplePaiement));
+        when(paiementRepository.lockById("pay-1")).thenReturn(Optional.of(samplePaiement));
 
         assertThatThrownBy(() -> paiementService.creerRemboursement("pay-1", request))
                 .isInstanceOf(IllegalArgumentException.class);
