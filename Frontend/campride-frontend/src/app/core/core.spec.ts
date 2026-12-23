@@ -47,6 +47,8 @@ describe('outils', () => {
     expect(messageErreur(nouveau)).toBe('La sortie est complète');
     expect(messageErreur(ancien)).toBe('Requête invalide (titre)');
     expect(messageErreur(new HttpErrorResponse({ status: 503 }))).toContain('indisponible');
+    const booking = new HttpErrorResponse({ status: 409, error: { code: 'CONFLICT', message: 'Conflict' } });
+    expect(messageErreur(booking)).toContain('conflit');
   });
 
   it('lit un bloc d’événement serveur', () => {

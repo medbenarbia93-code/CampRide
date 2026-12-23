@@ -3,6 +3,7 @@ import { signal } from '@angular/core';
 
 const PAR_STATUT: Record<number, string> = {
   0: 'Le serveur est injoignable.',
+  400: 'La demande est invalide.',
   401: 'Veuillez vous reconnecter.',
   403: 'Vous n’avez pas accès à cette action.',
   404: 'Élément introuvable.',
@@ -10,13 +11,16 @@ const PAR_STATUT: Record<number, string> = {
   503: 'Service momentanément indisponible, réessayez.',
 };
 
+/** Some services put the English HTTP reason phrase as message: the French text is shown instead. */
+const PHRASES_HTTP = /^(Bad Request|Unauthorized|Forbidden|Not Found|Conflict|Internal Server Error|Service Unavailable)$/;
+
 /** Reads both error formats of the platform: {code, message} and {timestamp, status, error, message, ...}. */
 export function messageErreur(erreur: unknown): string {
   if (!(erreur instanceof HttpErrorResponse)) {
     return 'Une erreur inattendue est survenue.';
   }
   const corps = erreur.error as { message?: unknown; details?: unknown } | null;
-  if (erreur.status !== 0 && typeof corps?.message === 'string' && corps.message) {
+  if (erreur.status !== 0 && typeof corps?.message === 'string' && corps.message && !PHRASES_HTTP.test(corps.message)) {
     const details = Array.isArray(corps.details) && corps.details.length ? ` (${corps.details.join(', ')})` : '';
     return corps.message + details;
   }

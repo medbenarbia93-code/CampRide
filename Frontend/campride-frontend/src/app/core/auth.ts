@@ -44,7 +44,7 @@ export class AuthService {
   }
 
   logout(): Promise<void> {
-    return this.keycloak.logout({ redirectUri: location.origin });
+    return this.keycloak.logout({ redirectUri: `${location.origin}/` });
   }
 
   /** A token valid for at least 30 more seconds, or null when nobody is signed in. */
