@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tn.esprit.campride.communication.camping.ProprieteDeSortie;
 import tn.esprit.campride.communication.domain.Conversation;
 import tn.esprit.campride.communication.dto.Dtos.ConversationDto;
 import tn.esprit.campride.communication.dto.Dtos.CreateConversationRequest;
@@ -36,12 +37,14 @@ public class ConversationController {
 
     private final ConversationService conversationService;
     private final MessageService messageService;
+    private final ProprieteDeSortie propriete;
 
     @PostMapping
     @PreAuthorize("hasAnyRole('ORGANISATEUR','ADMINISTRATEUR')")
-    @Operation(summary = "Créer la conversation d'une sortie (organisateur ou administrateur)")
+    @Operation(summary = "Créer la conversation d'une sortie (son organisateur uniquement)")
     public ResponseEntity<ConversationDto> create(@Valid @RequestBody CreateConversationRequest request,
                                                   @AuthenticationPrincipal Jwt jwt) {
+        propriete.exigerOrganisateur(request.sortieId(), CurrentUser.id(jwt)); // hors transaction : appel réseau
         Conversation c = conversationService.create(CurrentUser.id(jwt), request);
         return ResponseEntity.created(URI.create("/api/conversations/" + c.getId())).body(ConversationDto.from(c));
     }
