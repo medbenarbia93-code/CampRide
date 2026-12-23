@@ -28,7 +28,7 @@ SERVICES="eureka:Backend/eureka-server user:Backend/user-service carpooling:Back
 
 if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
   [ "$DEMO_PROJECT" != campride-demo ] || { echo "Use a dedicated DEMO_PROJECT for extended mode" >&2; exit 1; }
-  SERVICES="$SERVICES payment:Backend/payment-service booking:Backend/booking-service camping:Backend/camping-service communication:Backend/communication-service"
+  SERVICES="$SERVICES payment:Backend/payment-service booking:Backend/booking-service camping:Backend/camping-service communication:Backend/communication-service equipment:Backend/equipment-service"
 fi
 
 say() { printf '%s\n' "$*"; }

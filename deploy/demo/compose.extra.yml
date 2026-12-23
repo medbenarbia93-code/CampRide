@@ -89,3 +89,20 @@ services:
       EUREKA_INSTANCE_INSTANCEID: camping-service:8084
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/camping_db_dev?serverTimezone=UTC
       CAMPING_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token
+  equipment-service:
+    <<: *service
+    image: ${DEMO_PROJECT}/equipment-service:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: equipment.jar}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8085/actuator/health/liveness | grep -q UP"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    env_file: ./gen/equipment-camping-reader.env
+    environment:
+      <<: *env
+      EUREKA_INSTANCE_HOSTNAME: equipment-service
+      EUREKA_INSTANCE_INSTANCEID: equipment-service:8085
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/equipment_db_dev?serverTimezone=UTC
+      EQUIPMENT_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token

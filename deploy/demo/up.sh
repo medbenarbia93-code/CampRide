@@ -45,7 +45,8 @@ expected=3
 if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
   DC up -d --wait --wait-timeout 300 payment-service communication-service >/dev/null
   DC up -d --wait --wait-timeout 300 booking-service camping-service >/dev/null
-  expected=7
+  DC up -d --wait --wait-timeout 300 equipment-service >/dev/null
+  expected=8
 fi
 for _ in $(seq 1 30); do
   n=$(curl -s -H 'Accept: application/json' "http://localhost:$P_EUREKA/eureka/apps" | json_get "len(d['applications']['application'])" || echo 0)

@@ -48,7 +48,7 @@ SQL
 # lisibles par l'utilisateur non privilégié des conteneurs (le dossier gen/ reste en 0700, donc privé sur l'hôte)
 if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
   python3 "$DEMO_DIR/extend-realm.py"
-  for service in payment booking camping communication; do
+  for service in payment booking camping communication equipment; do
     echo "CREATE DATABASE IF NOT EXISTS ${service}_db_dev CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" >> "$GEN/mysql-init.sql"
     echo "GRANT ALL PRIVILEGES ON ${service}_db_dev.* TO 'campride'@'%';" >> "$GEN/mysql-init.sql"
   done
