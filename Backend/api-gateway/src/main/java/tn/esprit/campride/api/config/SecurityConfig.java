@@ -129,7 +129,7 @@ public class SecurityConfig {
         cors.setAllowedOrigins(origins);
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, HttpHeaders.ACCEPT,
-                "Last-Event-ID"));
+                "Last-Event-ID", "Idempotency-Key"));
         cors.setExposedHeaders(List.of(HttpHeaders.LOCATION, HttpHeaders.WWW_AUTHENTICATE));
         cors.setAllowCredentials(false);   // the token travels in a header, not in a cookie
         cors.setMaxAge(3600L);

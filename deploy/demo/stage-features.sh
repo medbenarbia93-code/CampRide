@@ -18,6 +18,7 @@ copy_commit "${PAYMENT_REF:-feature/payment-integration}" Backend/payment-servic
 copy_commit "${CAMPING_REF:-feature/camping-service}" Backend/camping-service
 copy_commit "${COMMUNICATION_REF:-feature/communication-integration}" Backend/communication-service
 copy_commit "${EQUIPMENT_REF:-feature/equipment-service}" Backend/equipment-service
+copy_commit "${FRONTEND_REF:-feature/angular-frontend}" Frontend
 cd "$stage"
 cat >extended.sh <<'RUN'
 #!/usr/bin/env bash
@@ -30,8 +31,11 @@ case "${1:-build}" in
   build) deploy/demo/build.sh --no-images
          . deploy/demo/config.sh
          DC config -q ;;
-  up|stop|status) "deploy/demo/$1.sh" ;;
-  *) echo 'Expected build, up, stop or status' >&2; exit 1 ;;
+  journey) python3 deploy/demo/journey.py ;;
+  web) deploy/demo/web.sh ;;
+  stop) deploy/demo/web.sh stop; deploy/demo/stop.sh ;;
+  up|status) "deploy/demo/$1.sh" ;;
+  *) echo 'Expected build, up, web, journey, stop or status' >&2; exit 1 ;;
 esac
 RUN
 chmod 700 extended.sh
