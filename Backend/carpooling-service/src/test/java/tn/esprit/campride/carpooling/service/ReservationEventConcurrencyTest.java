@@ -41,6 +41,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.mock.mockito.SpyBean;
@@ -55,7 +56,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** Committed fixtures, independent transactions, latch-synchronized threads, fixed Clock, no sleeps. */
 @DataJpaTest
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({ReservationEventService.class, BlocageExpirationService.class})
+@Import({ReservationEventService.class, BlocageExpirationService.class, OutboxService.class, JacksonAutoConfiguration.class})
 class ReservationEventConcurrencyTest {
 
     static final LocalDateTime NOW = LocalDateTime.of(2030, 1, 1, 10, 0);

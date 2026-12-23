@@ -61,9 +61,8 @@ public class ReservationEventListener {
             throw e;
         }
         if (resultat == Resultat.REJETE_TARDIF) {
-            // leave the message unacknowledged-as-failure so it is retried then dead-lettered for reconciliation
-            throw new EvenementReservationRejeteException(
-                    "Evenement " + eventId + " refuse : blocage deja expire ou libere (reconciliation requise)");
+            log.warn("Evenement {} refuse : blocage deja expire ou libere, Booking est prevenu (seat.rejected)", eventId);
+            return;
         }
         log.info("Evenement {} traite : {}", eventId, resultat);
     }

@@ -33,6 +33,7 @@ class BookingEvents {
         return new Declarables(events,dead,dlq,queue,
                 BindingBuilder.bind(dlq).to(dead).with("booking.events.dead"),
                 BindingBuilder.bind(queue).to(events).with("ride.cancelled"),
+                BindingBuilder.bind(queue).to(events).with("seat.rejected"),
                 BindingBuilder.bind(queue).to(events).with("payment.succeeded"),
                 BindingBuilder.bind(queue).to(events).with("payment.failed"));
     }

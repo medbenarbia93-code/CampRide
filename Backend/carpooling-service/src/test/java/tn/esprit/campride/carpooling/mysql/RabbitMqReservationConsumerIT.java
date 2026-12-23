@@ -410,10 +410,10 @@ class RabbitMqReservationConsumerIT {
 
         // cancel before confirm (out of order): the late confirmation is refused, never re-takes the seats
         String late = confirmed(UUID.randomUUID(), r, t.getId());
-        deliverDead(CONFIRMED, late, "blocage deja expire ou libere");
+        deliverOk(CONFIRMED, late);
         assertThat(env.holdStatut(r)).isEqualTo("LIBERE");
         assertState(t, 3, "PUBLIE");
-        assertDeadLetter(takeDeadLetter(), CONFIRMED, late);
+        assertSeatRejected(r);
 
         // current behaviour, relies on the producer: an eventId reused across event types is treated as a duplicate
         Trajet other = env.trajet(3);
@@ -424,25 +424,25 @@ class RabbitMqReservationConsumerIT {
         assertThat(env.holdStatut(r2)).as("cancellation silently ignored").isEqualTo("CONFIRME");
         assertState(other, 2, "PUBLIE");
         ConcurrencyEnv.record("4. distinct eventIds, repeated operations", "1x",
-                "2nd confirm DEJA_CONFIRME, 2nd cancel ignored (seats once), confirm after cancel -> DLQ; "
+                "2nd confirm DEJA_CONFIRME, 2nd cancel ignored (seats once), confirm after cancel -> seat.rejected; "
                         + "NOTE: an eventId reused by another event type is acked as DOUBLON and has no effect");
     }
 
     // ------------------------------------------------------------------ 5. late confirmation
 
     @Test
-    void lateConfirmationOfAnExpiredHold_isDeadLettered_andSeatsAreRestoredExactlyOnce() {
+    void lateConfirmationOfAnExpiredHold_isAnsweredBySeatRejected_andSeatsAreRestoredExactlyOnce() {
         Instant base = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-        // (a) due but not yet reaped: the delivery itself expires the hold, once, across all three attempts
+        // (a) due but not yet reaped: the delivery itself expires the hold, once
         TestClock.set(base);
         Trajet due = env.trajet(3);
         UUID r1 = hold(due, 2);
         TestClock.set(base.plus(16, ChronoUnit.MINUTES));
         String json1 = confirmed(UUID.randomUUID(), r1, due.getId());
-        deliverDead(CONFIRMED, json1, "blocage deja expire ou libere");
+        deliverOk(CONFIRMED, json1);
         assertThat(env.holdStatut(r1)).isEqualTo("EXPIRE");
         assertState(due, 3, "PUBLIE");
-        assertDeadLetter(takeDeadLetter(), CONFIRMED, json1);
+        assertSeatRejected(r1);
 
         // (b) already reaped by the expiration run before the confirmation arrives
         TestClock.set(base);
@@ -451,13 +451,18 @@ class RabbitMqReservationConsumerIT {
         TestClock.set(base.plus(16, ChronoUnit.MINUTES));
         assertThat(env.bean(BlocageExpirationService.class).expirerPourTrajet(reaped.getId())).isEqualTo(1);
         String json2 = confirmed(UUID.randomUUID(), r2, reaped.getId());
-        deliverDead(CONFIRMED, json2, "blocage deja expire ou libere");
+        deliverOk(CONFIRMED, json2);
         assertThat(env.holdStatut(r2)).isEqualTo("EXPIRE");
         assertState(reaped, 3, "PUBLIE");
-        assertDeadLetter(takeDeadLetter(), CONFIRMED, json2);
-        assertThat(env.ledgerForReservation(r1) + env.ledgerForReservation(r2)).isZero();
+        assertSeatRejected(r2);
         ConcurrencyEnv.record("5. late confirmation (due, and already reaped)", "2x",
-                "3 attempts each then DLQ; hold EXPIRE, seats restored exactly once, nothing in the ledger");
+                "1 attempt each, acked; hold EXPIRE, seats restored exactly once, one seat.rejected event each");
+    }
+
+    /** The refusal is recorded with exactly one event for Booking, in the same transaction. */
+    private static void assertSeatRejected(UUID reservationId) {
+        assertThat(env.verify.queryForObject("select count(*) from outbox_event where routing_key = 'seat.rejected' "
+                + "and aggregate_id = ?", Integer.class, reservationId.toString())).isEqualTo(1);
     }
 
     // ------------------------------------------------------------------ 6. cancelled / completed trip

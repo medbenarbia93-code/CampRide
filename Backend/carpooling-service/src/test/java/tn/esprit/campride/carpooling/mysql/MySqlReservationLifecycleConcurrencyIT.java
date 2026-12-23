@@ -312,7 +312,7 @@ class MySqlReservationLifecycleConcurrencyIT {
                 assertThat(env.holdStatut(res)).isEqualTo("EXPIRE");
                 assertThat(env.seats(t.getId())).isEqualTo(2);
                 assertThat(env.statut(t.getId())).isEqualTo("PUBLIE");
-                assertThat(env.ledger(eventId)).as("nothing recorded for a refused confirmation").isZero();
+                assertThat(env.ledger(eventId)).as("a refused confirmation is recorded with its seat.rejected event").isEqualTo(1);
             }
             assertConsistent(t, 2);
             seen.put("expiry" + (offset > 0 ? "+" : "") + offset + "us", result.name());
@@ -369,12 +369,12 @@ class MySqlReservationLifecycleConcurrencyIT {
                     .isBetween(0, 1);
             assertThat(env.holdStatut(res)).isEqualTo("EXPIRE");
             assertThat(env.seats(t.getId())).isEqualTo(2);
-            assertThat(env.ledger(eventId)).isZero();
+            assertThat(env.ledger(eventId)).isEqualTo(1);
             assertConsistent(t, 3);
             tally(total, outcomes);
         }
         ConcurrencyEnv.record("3c. confirmation vs expiration at expiry 0 / +1us", rounds + "x",
-                "always REJETE_TARDIF, hold EXPIRE, seats restored once, no ledger row; " + total);
+                "always REJETE_TARDIF, hold EXPIRE, seats restored once, refusal recorded; " + total);
     }
 
     // ------------------------------------------------------------------ 4. duplicate / repeated events
@@ -563,7 +563,7 @@ class MySqlReservationLifecycleConcurrencyIT {
             assertThat(r[confirmFirst ? 1 : 0]).isEqualTo(confirmFirst ? 0 : 1);
             assertThat(env.holdStatut(res)).isEqualTo("EXPIRE");
             assertThat(env.seats(t.getId())).isEqualTo(2);
-            assertThat(env.ledger(eventId)).isZero();
+            assertThat(env.ledger(eventId)).isEqualTo(1);
             assertConsistent(t, 3);
         }
         ConcurrencyEnv.record("3d. confirmation vs expiration after expiry (both orders forced)", "2 orders",

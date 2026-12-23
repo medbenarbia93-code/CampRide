@@ -13,6 +13,7 @@ import tn.esprit.campride.carpooling.messaging.ReservationCancelledEvent;
 import tn.esprit.campride.carpooling.messaging.ReservationConfirmedEvent;
 import tn.esprit.campride.carpooling.repository.BlocagePlacesRepository;
 import tn.esprit.campride.carpooling.repository.EvenementTraiteRepository;
+import tn.esprit.campride.carpooling.repository.OutboxEventRepository;
 import tn.esprit.campride.carpooling.repository.TrajetRepository;
 import tn.esprit.campride.carpooling.repository.VehiculeRepository;
 import tn.esprit.campride.carpooling.service.ReservationEventService.Resultat;
@@ -25,13 +26,14 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 
 @DataJpaTest
-@Import({ReservationEventService.class, BlocageExpirationService.class})
+@Import({ReservationEventService.class, BlocageExpirationService.class, OutboxService.class, JacksonAutoConfiguration.class})
 class ReservationEventServiceTest {
 
     static final LocalDateTime NOW = LocalDateTime.of(2030, 1, 1, 10, 0);
@@ -49,6 +51,7 @@ class ReservationEventServiceTest {
     @Autowired BlocagePlacesRepository blocageRepository;
     @Autowired VehiculeRepository vehiculeRepository;
     @Autowired EvenementTraiteRepository evenementRepository;
+    @Autowired OutboxEventRepository outboxRepository;
 
     private Vehicule vehicule;
 
@@ -196,16 +199,22 @@ class ReservationEventServiceTest {
     }
 
     @Test
-    void lateConfirmation_ofExpiredStatusHold_isRejectedAndNeverRecorded() {
+    void lateConfirmation_ofExpiredStatusHold_isRefusedAndBookingIsToldOnce() {
         Trajet t = trajet(2, StatutTrajet.PUBLIE);
         BlocagePlaces b = hold(t, 2, StatutBlocage.EXPIRE, NOW.minusMinutes(1));
         ReservationConfirmedEvent e = confirmed(b);
 
         assertThat(service.confirmer(e)).isEqualTo(Resultat.REJETE_TARDIF);
-        assertThat(service.confirmer(e)).isEqualTo(Resultat.REJETE_TARDIF); // stays reconcilable on retry
+        assertThat(service.confirmer(e)).isEqualTo(Resultat.DOUBLON); // a redelivery announces nothing twice
 
         assertThat(blocageRepository.findById(b.getId()).orElseThrow().getStatut()).isEqualTo(StatutBlocage.EXPIRE);
-        assertThat(service.dejaTraite(e.eventId())).isFalse();
+        assertThat(service.dejaTraite(e.eventId())).isTrue();
+        assertThat(outboxRepository.findAll()).singleElement().satisfies(o -> {
+            assertThat(o.getRoutingKey()).isEqualTo("seat.rejected");
+            assertThat(o.getAggregateId()).isEqualTo(b.getReservationId()); // never blocks the events of the trip
+            assertThat(o.getPayload()).contains("\"eventType\":\"SeatRejected\"",
+                    "\"reservationId\":\"" + b.getReservationId(), "\"tripId\":\"" + t.getId());
+        });
     }
 
     @Test

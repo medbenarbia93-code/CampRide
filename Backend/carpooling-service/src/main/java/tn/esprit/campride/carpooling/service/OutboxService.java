@@ -7,6 +7,7 @@ import tn.esprit.campride.carpooling.entity.Trajet;
 import tn.esprit.campride.carpooling.enums.StatutOutbox;
 import tn.esprit.campride.carpooling.messaging.RideCancelledEvent;
 import tn.esprit.campride.carpooling.messaging.RidePublishedEvent;
+import tn.esprit.campride.carpooling.messaging.SeatRejectedEvent;
 import tn.esprit.campride.carpooling.repository.OutboxEventRepository;
 import java.time.Clock;
 import java.time.Duration;
@@ -30,6 +31,8 @@ public class OutboxService {
 
     public static final String RIDE_PUBLISHED = "RidePublished";
     public static final String RIDE_CANCELLED = "RideCancelled";
+    public static final String SEAT_REJECTED = "SeatRejected";
+    public static final String RK_SEAT_REJECTED = "seat.rejected";
     public static final String RK_RIDE_PUBLISHED = "ride.published";
     public static final String RK_RIDE_CANCELLED = "ride.cancelled";
     private static final int MAX_ERROR_LENGTH = 500;
@@ -71,6 +74,14 @@ public class OutboxService {
         UUID eventId = UUID.randomUUID();
         enregistrer(t.getId(), eventId, RIDE_CANCELLED, RK_RIDE_CANCELLED, new RideCancelledEvent(
                 eventId, Instant.now(clock), t.getId(), t.getSortieId(), t.getConducteurId()));
+    }
+
+    /** Keyed by the reservation, not the trip: an undelivered refusal must never hold back the events of the trip. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void enregistrerPlaceRefusee(UUID reservationId, UUID tripId) {
+        UUID eventId = UUID.randomUUID();
+        enregistrer(reservationId, eventId, SEAT_REJECTED, RK_SEAT_REJECTED,
+                new SeatRejectedEvent(eventId, SEAT_REJECTED, Instant.now(clock), reservationId, tripId));
     }
 
     private void enregistrer(UUID aggregateId, UUID eventId, String type, String routingKey, Object event) {

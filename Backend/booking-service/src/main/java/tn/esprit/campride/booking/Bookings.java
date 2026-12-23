@@ -165,6 +165,12 @@ class Bookings {
                 return;
             }
             var r = find(uuid(e,"reservationId"),true).orElseThrow();
+            if (key.equals("seat.rejected")) {
+                // Paid in time, but the seat hold ended before Carpooling saw the confirmation: cancelling refunds.
+                if (!r.trajetId.equals(trip)) throw new IllegalArgumentException("Trip mismatch");
+                change(r,State.ANNULEE,"PLACE_NON_CONFIRMEE");
+                return;
+            }
             if (!r.trajetId.equals(trip) || !r.utilisateurId.equals(uuid(e,"userId")))
                 throw new IllegalArgumentException("Payment identity mismatch");
             if (r.statut != State.EN_ATTENTE_PAIEMENT) return;

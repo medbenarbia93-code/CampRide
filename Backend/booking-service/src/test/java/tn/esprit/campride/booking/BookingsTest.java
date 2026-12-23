@@ -87,6 +87,17 @@ class BookingsTest {
         assertEquals(2,service.history(r.id(),user).size());
     }
 
+    @Test void rejectedSeatCancelsThePaidReservationOnce() throws Exception {
+        pay("payment.succeeded");
+        for (int i=0;i<2;i++) // two distinct refusals: only the first one changes anything
+            service.receive("seat.rejected",mapper.createObjectNode().put("eventId",UUID.randomUUID().toString())
+                    .put("reservationId",r.id()).put("tripId",trip.toString()));
+        assertEquals(ANNULEE,service.owned(r.id(),user).statut());
+        assertEquals("PLACE_NON_CONFIRMEE",service.history(r.id(),user).stream()
+                .filter(c -> c.nouveauStatut()==ANNULEE).findFirst().orElseThrow().motif());
+        assertEquals(1,db.queryForObject("SELECT count(*) FROM booking_outbox WHERE routing_key='reservation.cancelled'",Integer.class));
+    }
+
     @Test void cancelledTrip() {
         service.receive("ride.cancelled",mapper.createObjectNode().put("tripId",trip.toString())
                 .put("eventId",UUID.randomUUID().toString()));

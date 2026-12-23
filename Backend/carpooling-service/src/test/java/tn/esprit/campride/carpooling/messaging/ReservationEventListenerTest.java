@@ -93,11 +93,10 @@ class ReservationEventListenerTest {
     }
 
     @Test
-    void lateConfirmation_isNotAcknowledged() {
+    void lateConfirmation_isAcknowledged_becauseTheRefusalIsAlreadyInTheOutbox() throws Exception {
         when(service.confirmer(any())).thenReturn(Resultat.REJETE_TARDIF);
 
-        assertThatThrownBy(() -> listener.onMessage(message(ReservationMessagingConfig.RK_CONFIRMED, CONFIRMED_JSON)))
-                .isInstanceOf(EvenementReservationRejeteException.class);
+        listener.onMessage(message(ReservationMessagingConfig.RK_CONFIRMED, CONFIRMED_JSON)); // no exception
     }
 
     @Test

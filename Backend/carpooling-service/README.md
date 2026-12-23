@@ -22,7 +22,7 @@
 - **Appelle** : User Service : GET /api/utilisateurs/{id} (OpenFeign) pour vérifier le conducteur, à la **publication** et à la **modification** d'un trajet.
 - **Règle métier** : un conducteur suspendu (ou inconnu, ou sans le rôle CONDUCTEUR) ne peut **ni publier ni modifier** un trajet (403) ; il peut toujours **annuler** ses propres trajets (mêmes règles qu'avant, sans appel à User Service). La consultation publique ne change pas. Lors d'une modification, la propriété et les règles locales sont contrôlées avant l'appel (sans verrou), puis recontrôlées après, trajet verrouillé : aucune transaction, connexion ni verrou n'est tenu pendant l'appel.
 - **Appelé par** : Booking Service : POST /api/trajets/{id}/blocages.
-- **Publie** : RidePublished, RideCancelled.
+- **Publie** : RidePublished, RideCancelled, SeatRejected (`seat.rejected` : confirmation arrivée après la fin du blocage ; Booking annule et Payment rembourse).
 - **Consomme** : ReservationConfirmed (confirme le blocage), ReservationCancelled (libère les places).
 - **Si un service appelé est indisponible** : Si User Service est indisponible, la publication et la modification d'un trajet répondent 503 (circuit breaker) ; la recherche et la consultation restent disponibles car elles ne dépendent d'aucun autre service.
 

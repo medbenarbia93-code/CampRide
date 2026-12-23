@@ -29,7 +29,7 @@ public class ReservationEventService {
 
     public enum Resultat {
         CONFIRME, DEJA_CONFIRME, LIBERE, IGNORE, DOUBLON,
-        /** Confirmation of a hold that is expired or released: must be reconciled, never applied. */
+        /** Confirmation of a hold that is expired or released: never applied, answered by {@code seat.rejected}. */
         REJETE_TARDIF
     }
 
@@ -37,15 +37,17 @@ public class ReservationEventService {
     private final BlocagePlacesRepository blocageRepository;
     private final EvenementTraiteRepository evenementRepository;
     private final BlocageExpirationService expirationService;
+    private final OutboxService outboxService;
     private final Clock clock;
 
     public ReservationEventService(TrajetRepository trajetRepository, BlocagePlacesRepository blocageRepository,
                                    EvenementTraiteRepository evenementRepository,
-                                   BlocageExpirationService expirationService, Clock clock) {
+                                   BlocageExpirationService expirationService, OutboxService outboxService, Clock clock) {
         this.trajetRepository = trajetRepository;
         this.blocageRepository = blocageRepository;
         this.evenementRepository = evenementRepository;
         this.expirationService = expirationService;
+        this.outboxService = outboxService;
         this.clock = clock;
     }
 
@@ -82,7 +84,9 @@ public class ReservationEventService {
                 // due but not yet reaped: expire it now (restores seats once) and refuse the confirmation
                 expirationService.expirerPourTrajet(trajet.getId());
             }
-            return Resultat.REJETE_TARDIF; // nothing recorded: retried, then dead-lettered for reconciliation
+            // the member may have paid: tell Booking, in this transaction, so that it cancels and Payment refunds
+            outboxService.enregistrerPlaceRefusee(e.reservationId(), e.tripId());
+            resultat = Resultat.REJETE_TARDIF;
         }
         enregistrer(e.eventId(), "ReservationConfirmed", e.reservationId(), now);
         return resultat;
