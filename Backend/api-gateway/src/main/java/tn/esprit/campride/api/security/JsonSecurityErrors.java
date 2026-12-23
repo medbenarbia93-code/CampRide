@@ -32,6 +32,7 @@ public final class JsonSecurityErrors implements ServerAuthenticationEntryPoint,
     public static final String BAD_ORIGIN = "Origine refusee";
     public static final String BAD_PATH = "Chemin de requete refuse";
     public static final String AUTH_UNAVAILABLE = "Service d'authentification indisponible";
+    public static final String SERVICE_UNAVAILABLE = "Service momentanément indisponible, réessayez";
 
     private final ObjectMapper mapper;
 

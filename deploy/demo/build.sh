@@ -64,7 +64,7 @@ mvn_build() {  # mvn_build <dossier relatif>
     docker image inspect maven:3.9-eclipse-temurin-17 >/dev/null 2>&1 || docker pull -q maven:3.9-eclipse-temurin-17 >/dev/null
     docker volume create "$M2_VOLUME" >/dev/null
     docker run --rm -u 0 -v "$M2_VOLUME":/m2 --entrypoint chown maven:3.9-eclipse-temurin-17 -R "$(id -u):$(id -g)" /m2
-    docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$REPO_ROOT:/repo" -v "$M2_VOLUME":/m2 -w "/repo/$1" \
+    docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e MAVEN_CONFIG=/tmp/.m2 -e MAVEN_OPTS="-Xmx384m -XX:+UseSerialGC" -v "$REPO_ROOT:/repo" -v "$M2_VOLUME":/m2 -w "/repo/$1" \
       maven:3.9-eclipse-temurin-17 mvn -q -B -Dmaven.repo.local=/m2 -DskipTests clean package
   fi
 }
@@ -72,7 +72,10 @@ for entry in $SERVICES; do
   name="${entry%%:*}"; rel="${entry#*:}"
   if [ "$IF_MISSING" = 1 ] && [ -f "$BUILD_DIR/$name.jar" ]; then continue; fi
   say "  jar $name  <-  $rel  ($(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'sans git'))"
-  mvn_build "$rel" > "$LOG_DIR/build-$name.log" 2>&1 || die "compilation de $name en échec : voir deploy/demo/logs/build-$name.log"
+  mvn_build "$rel" > "$LOG_DIR/build-$name.log" 2>&1 || {
+    [ $? = 137 ] && die "compilation de $name interrompue faute de mémoire Docker : ./deploy/demo/stop.sh, puis relancer"
+    die "compilation de $name en échec : voir deploy/demo/logs/build-$name.log"
+  }
   jar="$(ls "$REPO_ROOT/$rel"/target/*.jar | grep -v '\.original$' | head -1)"
   cp "$jar" "$BUILD_DIR/$name.jar"
 done

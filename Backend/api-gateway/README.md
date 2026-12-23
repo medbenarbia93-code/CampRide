@@ -52,6 +52,8 @@ Le *discovery locator* est **desactive** (`spring.cloud.gateway.discovery.locato
 * Chemins ambigus (`..`, `//`, `;`, `%2f`, `%5c`, `%00`, `%25`) refuses en 400: le Gateway route sur le chemin decode mais
   transmet le chemin brut, qu'un conteneur servlet normaliserait.
 * Erreurs du Gateway: JSON `{timestamp, status, error, message, path, details}` (401, 403, 400, 503), comme les services.
+  Un service arrete, en redemarrage ou absent d'Eureka donne un 503, jamais un 500. Les adresses resolues par DNS sont
+  gardees 5 secondes au plus: un conteneur recree sur une autre adresse est retrouve sans redemarrer le Gateway.
   Aucun jeton n'est repete dans une reponse ni journalise (ne pas passer `org.springframework.cloud.gateway` ni la
   securite en DEBUG/TRACE sur un environnement partage).
 

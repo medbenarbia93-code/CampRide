@@ -180,7 +180,8 @@ Pour repartir de zéro : `./deploy/demo/stop.sh --remove`, supprimer **explicite
 | 401 avec un jeton valide | émetteur différent de `http://localhost:<P_KC>/realms/campride` | utiliser les mêmes ports partout |
 | « Connexion indisponible » dans l'application | Keycloak ne répond pas | `./deploy/demo/status.sh`, puis recharger la page |
 | Pas de courriel de vérification | messagerie arrêtée | `docker start <projet>-mail`, puis « renvoyer le courriel » sur la page de Keycloak |
-| Un service recréé répond 503 par la Passerelle | ancienne adresse gardée en mémoire | attendre 30 s, sinon `docker restart <projet>-gateway` |
+| Un service recréé répond 503 par la Passerelle | il n'est pas encore enregistré dans Eureka | attendre 30 s |
+| `build.sh` interrompu, ou conteneurs qui redémarrent pendant la compilation | mémoire Docker insuffisante pour compiler pendant que l'application tourne (4 Go) | `./deploy/demo/stop.sh` avant de recompiler |
 | Une réservation reste « Paiement en cours » | Payment ou RabbitMQ arrêté | relancer ; le traitement reprend seul, ou la réservation expire après 15 minutes |
 | Messages dans une file `.dlq` | message illisible ou refusé | interface RabbitMQ (15673) ; corriger la cause avant de rejouer |
 | La graine est refusée | voir `logs/seed.log` | rien n'a été écrit |
