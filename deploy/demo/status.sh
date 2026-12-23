@@ -20,5 +20,7 @@ say "Keycloak"
 echo "  émetteur public conforme : $(curl -s "$ISSUER/.well-known/openid-configuration" | json_get "d['issuer'] == '$ISSUER'")"
 say "Passerelle -> recherche publique anonyme : HTTP $(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$P_GATEWAY/api/trajets")"
 say "Bases"
-for db in user_db_dev carpooling_db_dev; do echo "  $db : migrations Flyway réussies = $(echo 'SELECT COUNT(*) FROM flyway_schema_history WHERE success=1' | mysql_app -N $db 2>/dev/null)"; done
+dbs="user_db_dev carpooling_db_dev"
+[ "$DEMO_EXTENDED" = 1 ] && dbs="$dbs booking_db_dev payment_db_dev camping_db_dev equipment_db_dev communication_db_dev"
+for db in $dbs; do echo "  $db : migrations Flyway réussies = $(echo 'SELECT COUNT(*) FROM flyway_schema_history WHERE success=1' | mysql_app -N $db 2>/dev/null)"; done
 echo "  profils : $(echo 'SELECT COUNT(*) FROM utilisateur' | mysql_app -N user_db_dev 2>/dev/null) ; administrateur initialisé : $(echo 'SELECT initialise_le IS NOT NULL FROM initialisation_admin WHERE id=1' | mysql_app -N user_db_dev 2>/dev/null)"

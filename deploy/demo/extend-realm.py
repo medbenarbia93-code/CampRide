@@ -46,6 +46,16 @@ for name, target, scope, variable in [
         os.fchmod(output.fileno(), 0o600)
         output.write(variable + "=" + client["secret"] + "\n")
 
+# Self-service registration: the address is verified by e-mail before the first login, and every new account gets MEMBRE.
+realm.update(registrationAllowed=True, verifyEmail=True, resetPasswordAllowed=True, passwordPolicy="length(8)",
+             internationalizationEnabled=True, supportedLocales=["fr"], defaultLocale="fr",
+             smtpServer={"host": "mail", "port": "1025", "from": "ne-pas-repondre@campride.test",
+                         "fromDisplayName": "CampRide", "auth": "false", "ssl": "false", "starttls": "false"},
+             defaultRole={"name": "default-roles-campride", "composite": True, "clientRole": False})
+if not any(r["name"] == "default-roles-campride" for r in realm["roles"]["realm"]):
+    realm["roles"]["realm"].append({"name": "default-roles-campride", "composite": True,
+                                     "composites": {"realm": ["MEMBRE"]}})
+
 temp = path.with_suffix(".tmp")
 temp.write_text(json.dumps(realm))
 temp.replace(path)

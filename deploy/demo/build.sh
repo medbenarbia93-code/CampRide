@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prépare et (re)compile l'environnement : secrets et realm de développement (une seule fois, conservés ensuite),
-# quatre jars Spring Boot compilés depuis CE dépôt, puis les quatre images.
+# jars Spring Boot compilés depuis CE dépôt, puis les images (l'application Angular est compilée dans la sienne).
 #   ./build.sh               tout (recompile les jars)
 #   ./build.sh --if-missing  ne compile que ce qui manque (utilisé par up.sh)
 #   ./build.sh --check       vérifie seulement les prérequis, ne compile rien
@@ -46,7 +46,7 @@ GRANT ALL PRIVILEGES ON user_db_dev.* TO 'campride'@'%';
 GRANT ALL PRIVILEGES ON carpooling_db_dev.* TO 'campride'@'%';
 SQL
 # lisibles par l'utilisateur non privilégié des conteneurs (le dossier gen/ reste en 0700, donc privé sur l'hôte)
-if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+if [ "$DEMO_EXTENDED" = 1 ]; then
   python3 "$DEMO_DIR/extend-realm.py"
   for service in payment booking camping communication equipment; do
     echo "CREATE DATABASE IF NOT EXISTS ${service}_db_dev CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" >> "$GEN/mysql-init.sql"
@@ -79,11 +79,13 @@ done
 
 # 3. Images
 if [ "$NO_IMAGES" = 0 ]; then
-  missing="${DEMO_EXTENDED:-0}"
-  for img in eureka user-service carpooling-service api-gateway; do docker image inspect "$DEMO_PROJECT/$img:local" >/dev/null 2>&1 || missing=1; done
+  missing=0
+  images="eureka user-service carpooling-service api-gateway"
+  [ "$DEMO_EXTENDED" = 1 ] && images="$images payment-service booking-service camping-service communication-service equipment-service config-server web"
+  for img in $images; do docker image inspect "$DEMO_PROJECT/$img:local" >/dev/null 2>&1 || missing=1; done
   if [ "$IF_MISSING" = 0 ] || [ "$missing" = 1 ]; then
     say "Images Docker"
-    DC build 2>&1 | tail -3
+    DC build > "$LOG_DIR/images.log" 2>&1 || die "construction des images en échec : voir deploy/demo/logs/images.log"
   fi
 fi
 say "Compilation terminée"

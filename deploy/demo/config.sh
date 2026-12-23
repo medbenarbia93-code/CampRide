@@ -4,7 +4,10 @@ DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$DEMO_DIR/../.." && pwd)"
 # Nom du projet Compose : préfixe de TOUS les conteneurs, volumes, réseau et images. Changer DEMO_PROJECT (minuscules,
 # chiffres, tirets) donne un environnement entièrement isolé du premier (autres ports : voir ports.env).
-DEMO_PROJECT="${DEMO_PROJECT:-campride-demo}"
+# DEMO_EXTENDED=1 (défaut) : application complète (sept services métier, Config Server, web, messagerie de test).
+# DEMO_EXTENDED=0 : socle réduit (User, Carpooling, Passerelle), utilisé par validate.py et les démonstrations demo-*.sh.
+export DEMO_EXTENDED="${DEMO_EXTENDED:-1}"
+if [ "$DEMO_EXTENDED" = 1 ]; then DEMO_PROJECT="${DEMO_PROJECT:-campride-full}"; else DEMO_PROJECT="${DEMO_PROJECT:-campride-core}"; fi
 case "$DEMO_PROJECT" in ''|*[!a-z0-9-]*|-*) echo "ERREUR : DEMO_PROJECT invalide (minuscules, chiffres, tirets)" >&2; exit 1 ;; esac
 export DEMO_PROJECT COMPOSE_PROJECT_NAME="$DEMO_PROJECT"
 M2_VOLUME="${DEMO_M2_VOLUME:-campride-demo-m2}"   # cache Maven du mode docker (cache seulement, partagé, jamais de données)
@@ -26,16 +29,16 @@ ADMIN_SUBJECT=00000000-0000-4000-8000-000000000005          # compte de dévelop
 # Services Spring : nom → dossier du dépôt → jar. Tous viennent de CE dépôt (chemins relatifs).
 SERVICES="eureka:Backend/eureka-server user:Backend/user-service carpooling:Backend/carpooling-service gateway:Backend/api-gateway"
 
-if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
-  [ "$DEMO_PROJECT" != campride-demo ] || { echo "Use a dedicated DEMO_PROJECT for extended mode" >&2; exit 1; }
-  SERVICES="$SERVICES payment:Backend/payment-service booking:Backend/booking-service camping:Backend/camping-service communication:Backend/communication-service equipment:Backend/equipment-service"
+if [ "$DEMO_EXTENDED" = 1 ]; then
+  [ "$DEMO_PROJECT" != campride-demo ] || { echo "ERREUR : campride-demo est le projet de la démonstration d'origine ; choisir un autre DEMO_PROJECT" >&2; exit 1; }
+  SERVICES="$SERVICES payment:Backend/payment-service booking:Backend/booking-service camping:Backend/camping-service communication:Backend/communication-service equipment:Backend/equipment-service config:Backend/config-server"
 fi
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'ERREUR : %s\n' "$*" >&2; exit 1; }
 DC() {
   local files=(-f "$COMPOSE_FILE_PATH")
-  if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+  if [ "$DEMO_EXTENDED" = 1 ]; then
     files+=(-f "$DEMO_DIR/compose.extra.yml")
     if [ -f "$GEN/booking-service.env" ]; then
       files+=(--env-file "$GEN/booking-service.env")

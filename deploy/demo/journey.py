@@ -1,13 +1,12 @@
-"""Isolated extended demo only. Exercise all seven services through the Gateway."""
+"""Full application only. Exercise all seven services through the Gateway with the seeded accounts."""
 import datetime
-import os
 import time
 import uuid
 import demolib as demo
 import pkce
 
-if os.getenv("DEMO_EXTENDED") != "1" or not pkce.PROJECT.startswith("campride-campride-extended-"):
-    raise SystemExit("Use the staged extended.sh journey command")
+if pkce.PROJECT in ("campride-demo", "campride-core"):
+    raise SystemExit("journey.py exige l'application complete (DEMO_EXTENDED=1)")
 
 tag = uuid.uuid4().hex[:8].upper()
 tokens = {name: pkce.login(name)["access_token"] for name in ("conducteur","organisateur","membre")}

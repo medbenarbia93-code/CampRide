@@ -1,0 +1,14 @@
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+
+    location = /config.json {
+        default_type application/json;
+        add_header Cache-Control "no-store";
+        return 200 '{"gatewayUrl":"${GATEWAY_URL}","keycloakUrl":"${KEYCLOAK_URL}","realm":"campride","clientId":"campride-web"}';
+    }
+    location / {
+        add_header Cache-Control "no-cache";
+        try_files $uri $uri/ /index.html;
+    }
+}

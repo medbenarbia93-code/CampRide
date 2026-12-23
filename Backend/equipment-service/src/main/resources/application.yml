@@ -2,7 +2,7 @@ spring:
   application:
     name: equipment-service
   config:
-    import: "optional:configserver:http://localhost:8888"
+    import: "optional:configserver:${CONFIG_SERVER_URI:http://localhost:8888}"
   datasource:
     url: jdbc:mysql://localhost:3306/equipment_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}

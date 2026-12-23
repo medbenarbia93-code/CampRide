@@ -1,3 +1,5 @@
+# Application complète : ajoute à compose.yml les cinq autres services métier, le Config Server, l'application web et
+# une messagerie de test locale (aucun courriel ne quitte la machine).
 x-service: &service
   networks: [demo]
   restart: unless-stopped
@@ -7,11 +9,12 @@ x-service: &service
     rabbitmq: {condition: service_healthy}
     keycloak: {condition: service_healthy}
     eureka: {condition: service_healthy}
+    config-server: {condition: service_healthy}
 
 x-env: &env
   SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "4"
   SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
-  SPRING_CLOUD_CONFIG_ENABLED: "false"
+  CONFIG_SERVER_URI: http://config-server:8888
   EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka
   EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "5"
   SPRING_DATASOURCE_USERNAME: campride
@@ -25,9 +28,57 @@ x-env: &env
   JAVA_TOOL_OPTIONS: "-Xmx224m -XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1 -Duser.timezone=UTC"
 
 services:
+  config-server:
+    networks: [demo]
+    restart: unless-stopped
+    image: ${DEMO_PROJECT}/config-server:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: config.jar}}
+    container_name: ${DEMO_PROJECT}-config-server
+    mem_limit: 256m
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xmx96m -XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1"
+      SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCHLOCATIONS: file:/config-repo
+    volumes: ["../../Backend/config-repo:/config-repo:ro"]
+    ports: ["127.0.0.1:${P_CONFIG:-18888}:8888"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8888/application/default | grep -q propertySources"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 25s
+  mail:                              # reçoit les courriels de Keycloak (vérification d'adresse) ; interface sur P_MAIL
+    networks: [demo]
+    restart: unless-stopped
+    image: axllent/mailpit:v1.27
+    container_name: ${DEMO_PROJECT}-mail
+    mem_limit: 64m
+    ports: ["127.0.0.1:${P_MAIL:-18025}:8025"]
+  web:
+    networks: [demo]
+    restart: unless-stopped
+    image: ${DEMO_PROJECT}/web:local
+    build: {context: ../../Frontend/campride-frontend}
+    container_name: ${DEMO_PROJECT}-web
+    mem_limit: 64m
+    environment:
+      GATEWAY_URL: http://localhost:${P_GATEWAY:-18080}
+      KEYCLOAK_URL: http://localhost:${P_KC:-18180}
+    ports: ["127.0.0.1:${P_WEB:-4200}:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/config.json | grep -q gatewayUrl"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  user-service:
+    depends_on: {config-server: {condition: service_healthy}}
+    environment: {CONFIG_SERVER_URI: "http://config-server:8888"}
+  carpooling-service:
+    depends_on: {config-server: {condition: service_healthy}}
+    environment: {CONFIG_SERVER_URI: "http://config-server:8888"}
   payment-service:
     <<: *service
     image: ${DEMO_PROJECT}/payment-service:local
+    container_name: ${DEMO_PROJECT}-payment
     build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: payment.jar}}
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8086/actuator/health/liveness | grep -q UP"]
@@ -43,6 +94,7 @@ services:
   communication-service:
     <<: *service
     image: ${DEMO_PROJECT}/communication-service:local
+    container_name: ${DEMO_PROJECT}-communication
     build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: communication.jar}}
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8087/actuator/health/liveness | grep -q UP"]
@@ -56,10 +108,12 @@ services:
       EUREKA_INSTANCE_HOSTNAME: communication-service
       EUREKA_INSTANCE_INSTANCEID: communication-service:8087
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/communication_db_dev?serverTimezone=UTC
+      CONFIG_SERVER_URL: http://config-server:8888
       COMMUNICATION_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token
   booking-service:
     <<: *service
     image: ${DEMO_PROJECT}/booking-service:local
+    container_name: ${DEMO_PROJECT}-booking
     build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: booking.jar}}
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8083/actuator/health/liveness | grep -q UP"]
@@ -77,6 +131,7 @@ services:
   camping-service:
     <<: *service
     image: ${DEMO_PROJECT}/camping-service:local
+    container_name: ${DEMO_PROJECT}-camping
     build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: camping.jar}}
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8084/actuator/health/liveness | grep -q UP"]
@@ -94,6 +149,7 @@ services:
   equipment-service:
     <<: *service
     image: ${DEMO_PROJECT}/equipment-service:local
+    container_name: ${DEMO_PROJECT}-equipment
     build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: equipment.jar}}
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8085/actuator/health/liveness | grep -q UP"]

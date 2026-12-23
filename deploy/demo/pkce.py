@@ -8,7 +8,7 @@ En ligne de commande  :  ./pkce.py check <compte>...   affiche le compte, le suj
 import base64, hashlib, html, json, os, re, secrets, sys, urllib.error, urllib.parse, urllib.request
 
 DEMO_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT = os.environ.get("DEMO_PROJECT", "campride-demo")      # préfixe des conteneurs (voir config.sh)
+PROJECT = os.environ.get("DEMO_PROJECT", "campride-core" if os.environ.get("DEMO_EXTENDED") == "0" else "campride-full")      # préfixe des conteneurs (voir config.sh)
 
 
 def config():

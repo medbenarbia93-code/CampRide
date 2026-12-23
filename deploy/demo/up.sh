@@ -12,7 +12,9 @@ load_env
 MEM=$(docker info --format '{{.MemTotal}}')
 say "Docker : $((MEM/1048576)) Mo alloués à la VM (environ 2 Go sont nécessaires pour cet environnement)"
 [ "$MEM" -ge 3500000000 ] || say "ATTENTION : moins de 3,5 Go alloués à Docker ; augmenter la mémoire dans les réglages de Docker Desktop."
-for p in $P_MYSQL $P_AMQP $P_RMQ_UI $P_KC $P_EUREKA $P_USER $P_CARPOOLING $P_GATEWAY; do
+PORTS="$P_MYSQL $P_AMQP $P_RMQ_UI $P_KC $P_EUREKA $P_USER $P_CARPOOLING $P_GATEWAY"
+[ "$DEMO_EXTENDED" = 1 ] && PORTS="$PORTS $P_CONFIG $P_MAIL $P_WEB"
+for p in $PORTS; do
   if port_busy "$p" && ! docker ps --format '{{.Ports}}' --filter name="$DEMO_PROJECT-" | grep -q ":$p->"; then
     die "le port $p est déjà utilisé par autre chose ; en choisir un autre (ex. P_GATEWAY=28080 ./up.sh) ou le libérer"
   fi
@@ -20,8 +22,9 @@ done
 
 say "1/5 Infrastructure : MySQL 8.4, RabbitMQ 3.13, Keycloak 25 (realm de développement), Eureka"
 DC up -d --wait --wait-timeout 300 mysql rabbitmq keycloak eureka >/dev/null
+if [ "$DEMO_EXTENDED" = 1 ]; then DC up -d --wait --wait-timeout 120 config-server mail >/dev/null; fi
 
-say "2/5 Client simulateur Booking (idempotent)"
+say "2/5 Client de service Booking (idempotent)"
 python3 "$DEMO_DIR/provision-booking-client.py" | sed 's/^/    /'
 
 say "3/5 User Service (Flyway), graine de développement, initialisation de l'administrateur"
@@ -42,10 +45,11 @@ DC up -d --wait --wait-timeout 300 carpooling-service api-gateway >/dev/null
 
 say "5/5 Enregistrement Eureka et routage de la Passerelle"
 expected=3
-if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+if [ "$DEMO_EXTENDED" = 1 ]; then
   DC up -d --wait --wait-timeout 300 payment-service communication-service >/dev/null
   DC up -d --wait --wait-timeout 300 booking-service camping-service >/dev/null
   DC up -d --wait --wait-timeout 300 equipment-service >/dev/null
+  DC up -d --wait --wait-timeout 120 web >/dev/null
   expected=8
 fi
 for _ in $(seq 1 30); do
@@ -53,7 +57,10 @@ for _ in $(seq 1 30); do
   [ "${n:-0}" = "$expected" ] && break; sleep 2
 done
 # la Passerelle rafraîchit sa vue d'Eureka : attendre qu'elle route réellement vers Carpooling
-[ "${n:-0}" = "$expected" ] || die "Eureka registration incomplete"
+[ "${n:-0}" = "$expected" ] || die "enregistrement Eureka incomplet ($n sur $expected) : voir ./status.sh"
 for _ in $(seq 1 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$P_GATEWAY/api/trajets")" = 200 ] && break; sleep 2; done
 [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$P_GATEWAY/api/trajets")" = 200 ] || die "la Passerelle ne route pas encore vers Carpooling (voir ./status.sh)"
+if [ "$DEMO_EXTENDED" = 1 ]; then
+  say "Application : http://localhost:$P_WEB   Messagerie de test : http://localhost:$P_MAIL"
+fi
 say "Environnement prêt en $(( $(date +%s) - T0 )) s — ./status.sh pour l'état, ./validate.py pour les scénarios"
