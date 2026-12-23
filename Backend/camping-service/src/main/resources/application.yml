@@ -7,19 +7,32 @@ spring:
     url: jdbc:mysql://localhost:3306/camping_db?createDatabaseIfNotExist=true&serverTimezone=UTC
     username: ${MYSQL_USER:campride}
     password: ${MYSQL_PASSWORD:campride}
+  flyway:
+    # Flyway owns the schema. A database already filled by infra/mysql/init.sql has no history and is refused:
+    # adopt it once with SPRING_FLYWAY_BASELINE_ON_MIGRATE=true.
+    baseline-on-migrate: false
+    baseline-version: 0
+    clean-disabled: true
   jpa:
+    open-in-view: false
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
   security:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          issuer-uri: ${CAMPING_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
+          audiences: ${CAMPING_JWT_AUDIENCE:camping-service}   # required in every token's aud claim
 server:
   port: 8084
 eureka:
   client:
     service-url:
       defaultZone: http://localhost:8761/eureka
+camping:
+  organisateur:
+    # user-service (default): creation answers 503 until the call to User Service is specified.
+    # jeton: interim, trusts the token's role and does not check account suspension.
+    verification: ${CAMPING_ORGANIZER_VERIFICATION:user-service}

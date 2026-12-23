@@ -1,0 +1,29 @@
+spring:
+  config:
+    import: ""
+  cloud:
+    config:
+      enabled: false
+  # H2 runs the real migration and Hibernate validates the mappings against it
+  datasource:
+    url: jdbc:h2:mem:camping_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  flyway:
+    enabled: true
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8180/realms/campride
+          audiences: camping-service
+eureka:
+  client:
+    enabled: false
+camping:
+  organisateur:
+    verification: jeton

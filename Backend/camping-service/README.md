@@ -27,4 +27,27 @@
 - **Consomme** : aucun événement.
 - **Si un service appelé est indisponible** : Si User Service est indisponible, la création d'une sortie répond 503 ; consultation, recherche et inscription restent disponibles. Si RabbitMQ est indisponible, les événements sont conservés (table outbox) puis republiés.
 
-> État : projet Spring Boot initialisé (pas de logique métier à ce stade).
+## Règles appliquées
+
+- L'organisateur est inscrit à la création de sa sortie et occupe une place ; il ne peut pas la quitter, seulement l'annuler.
+- Une inscription est confirmée automatiquement tant qu'il reste des places (verrou sur la sortie : pas de surréservation).
+- `GET /api/sorties` et `GET /api/sorties/{id}` sont publics ; la liste des participants est réservée à l'organisateur et aux participants.
+- Les statuts `EN_COURS` et `TERMINEE` se déduisent des dates (UTC).
+- La modification (`PATCH`) et l'annulation répondent aussi **409** quand l'état de la sortie ou la capacité s'y opposent.
+
+## Configuration
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `CAMPING_KEYCLOAK_ISSUER_URI` | `http://localhost:8180/realms/campride` | Claim `iss` attendu |
+| `CAMPING_JWT_AUDIENCE` | `camping-service` | Claim `aud` exigé : le realm doit ajouter cette audience aux jetons de `campride-web` |
+| `CAMPING_ORGANIZER_VERIFICATION` | `user-service` | `user-service` : la création répond **503** tant que l'appel à User Service n'est pas spécifié. `jeton` : provisoire, se fie au rôle du jeton et **ne vérifie pas la suspension du compte** |
+| `SPRING_FLYWAY_BASELINE_ON_MIGRATE` | `false` | `true` une seule fois pour adopter une base créée par `infra/mysql/init.sql` |
+
+## Tests
+
+`mvn test` (H2 : migration Flyway réelle et validation Hibernate). `mvn -Pmysql-it test` ajoute la vérification sur MySQL 8.4 avec `infra/mysql/init.sql` (nécessite Docker).
+
+## Restant à faire
+
+Appel à User Service et publication des événements (`OutingCreated`, `OutingChanged`, `ParticipantJoined`, `ParticipantLeft`), en attente des contrats partagés.
