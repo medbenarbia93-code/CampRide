@@ -1,0 +1,110 @@
+x-service: &service
+  networks: [demo]
+  restart: unless-stopped
+  mem_limit: 448m
+  depends_on:
+    mysql: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+    keycloak: {condition: service_healthy}
+    eureka: {condition: service_healthy}
+
+x-env: &env
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "4"
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+  SPRING_CLOUD_CONFIG_ENABLED: "false"
+  EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka
+  EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "5"
+  SPRING_DATASOURCE_USERNAME: campride
+  SPRING_DATASOURCE_PASSWORD: ${MYSQL_APP_PASSWORD}
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: campride
+  SPRING_RABBITMQ_PASSWORD: ${RABBIT_PASSWORD}
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:${P_KC:-18180}/realms/campride
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/certs
+  MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+  JAVA_TOOL_OPTIONS: "-Xmx224m -XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1 -Duser.timezone=UTC"
+
+services:
+  payment-service:
+    <<: *service
+    image: ${DEMO_PROJECT}/payment-service:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: payment.jar}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8086/actuator/health/liveness | grep -q UP"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    environment:
+      <<: *env
+      EUREKA_INSTANCE_HOSTNAME: payment-service
+      EUREKA_INSTANCE_INSTANCEID: payment-service:8086
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/payment_db_dev?serverTimezone=UTC
+  communication-service:
+    <<: *service
+    image: ${DEMO_PROJECT}/communication-service:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: communication.jar}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8087/actuator/health/liveness | grep -q UP"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    env_file: ./gen/communication-camping-reader.env
+    environment:
+      <<: *env
+      EUREKA_INSTANCE_HOSTNAME: communication-service
+      EUREKA_INSTANCE_INSTANCEID: communication-service:8087
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/communication_db_dev?serverTimezone=UTC
+      COMMUNICATION_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token
+  booking-service:
+    <<: *service
+    image: ${DEMO_PROJECT}/booking-service:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: booking.jar}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/actuator/health/liveness | grep -q UP"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    environment:
+      <<: *env
+      EUREKA_INSTANCE_HOSTNAME: booking-service
+      EUREKA_INSTANCE_INSTANCEID: booking-service:8083
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/booking_db_dev?serverTimezone=UTC
+      BOOKING_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token
+      BOOKING_CLIENT_SECRET: ${BOOKING_CLIENT_SECRET:-}
+  camping-service:
+    <<: *service
+    image: ${DEMO_PROJECT}/camping-service:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: camping.jar}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8084/actuator/health/liveness | grep -q UP"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    env_file: ./gen/camping-user-reader.env
+    environment:
+      <<: *env
+      EUREKA_INSTANCE_HOSTNAME: camping-service
+      EUREKA_INSTANCE_INSTANCEID: camping-service:8084
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/camping_db_dev?serverTimezone=UTC
+      CAMPING_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token
+  equipment-service:
+    <<: *service
+    image: ${DEMO_PROJECT}/equipment-service:local
+    build: {context: ./build, dockerfile: ../Dockerfile, args: {JAR: equipment.jar}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8085/actuator/health/liveness | grep -q UP"]
+      interval: 8s
+      timeout: 5s
+      retries: 30
+      start_period: 45s
+    env_file: ./gen/equipment-camping-reader.env
+    environment:
+      <<: *env
+      EUREKA_INSTANCE_HOSTNAME: equipment-service
+      EUREKA_INSTANCE_INSTANCEID: equipment-service:8085
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/equipment_db_dev?serverTimezone=UTC
+      EQUIPMENT_TOKEN_URI: http://keycloak:8080/realms/campride/protocol/openid-connect/token

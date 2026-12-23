@@ -41,11 +41,19 @@ say "4/5 Carpooling Service et Passerelle"
 DC up -d --wait --wait-timeout 300 carpooling-service api-gateway >/dev/null
 
 say "5/5 Enregistrement Eureka et routage de la Passerelle"
+expected=3
+if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+  DC up -d --wait --wait-timeout 300 payment-service communication-service >/dev/null
+  DC up -d --wait --wait-timeout 300 booking-service camping-service >/dev/null
+  DC up -d --wait --wait-timeout 300 equipment-service >/dev/null
+  expected=8
+fi
 for _ in $(seq 1 30); do
   n=$(curl -s -H 'Accept: application/json' "http://localhost:$P_EUREKA/eureka/apps" | json_get "len(d['applications']['application'])" || echo 0)
-  [ "${n:-0}" = 3 ] && break; sleep 2
+  [ "${n:-0}" = "$expected" ] && break; sleep 2
 done
 # la Passerelle rafraîchit sa vue d'Eureka : attendre qu'elle route réellement vers Carpooling
+[ "${n:-0}" = "$expected" ] || die "Eureka registration incomplete"
 for _ in $(seq 1 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$P_GATEWAY/api/trajets")" = 200 ] && break; sleep 2; done
 [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$P_GATEWAY/api/trajets")" = 200 ] || die "la Passerelle ne route pas encore vers Carpooling (voir ./status.sh)"
 say "Environnement prêt en $(( $(date +%s) - T0 )) s — ./status.sh pour l'état, ./validate.py pour les scénarios"

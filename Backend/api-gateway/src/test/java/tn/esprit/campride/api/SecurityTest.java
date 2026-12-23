@@ -25,6 +25,12 @@ class SecurityTest extends AbstractGatewayTest {
     }
 
     @Test
+    void anonymousLocationListIsForwarded() {
+        web.get().uri("/api/lieux").exchange().expectStatus().isOk();
+        assertThat(servedBy()).isEqualTo("camping-service");
+    }
+
+    @Test
     void anonymousTripConsultationIsForwarded() {
         web.get().uri("/api/trajets/" + UUID.randomUUID()).exchange().expectStatus().isOk();
         assertThat(servedBy()).isEqualTo("carpooling-service");
@@ -69,7 +75,7 @@ class SecurityTest extends AbstractGatewayTest {
                 new String[]{"GET", "/api/paiements/1"},   // Payment Service itself permits everything: the Gateway does not
                 new String[]{"POST", "/api/paiements"}, new String[]{"POST", "/api/paiements/1/remboursements"},
                 new String[]{"GET", "/api/sorties/1/participations"}, new String[]{"POST", "/api/sorties"},
-                new String[]{"GET", "/api/lieux"},
+                new String[]{"POST", "/api/lieux"},
                 new String[]{"GET", "/api/sorties/1/besoins-materiel"}, new String[]{"POST", "/api/besoins-materiel/1/contributions"},
                 new String[]{"PATCH", "/api/contributions/1"}, new String[]{"GET", "/api/conversations"},
                 new String[]{"GET", "/api/notifications"}, new String[]{"GET", "/api/notifications/flux"});

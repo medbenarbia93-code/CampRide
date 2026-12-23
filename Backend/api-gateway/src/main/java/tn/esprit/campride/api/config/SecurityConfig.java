@@ -105,7 +105,7 @@ public class SecurityConfig {
                     }
                     // public consultation of outings (dossier: "consultation publique des trajets et sorties"). Exactly
                     // these two shapes: never /api/sorties/** (participations and equipment needs stay protected).
-                    a.pathMatchers(HttpMethod.GET, "/api/sorties", "/api/sorties/*").permitAll();
+                    a.pathMatchers(HttpMethod.GET, "/api/sorties", "/api/sorties/*", "/api/lieux").permitAll();
                     // refund requests: administrators from outside; Payment's event-driven refunds do not use the Gateway
                     a.pathMatchers(HttpMethod.POST, "/api/paiements/*/remboursements", "/api/paiements/*/remboursements/**")
                             .hasRole("ADMINISTRATEUR");
@@ -129,7 +129,7 @@ public class SecurityConfig {
         cors.setAllowedOrigins(origins);
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, HttpHeaders.ACCEPT,
-                "Last-Event-ID"));
+                "Last-Event-ID", "Idempotency-Key"));
         cors.setExposedHeaders(List.of(HttpHeaders.LOCATION, HttpHeaders.WWW_AUTHENTICATE));
         cors.setAllowCredentials(false);   // the token travels in a header, not in a cookie
         cors.setMaxAge(3600L);

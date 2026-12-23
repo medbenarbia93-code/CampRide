@@ -21,12 +21,12 @@ class CorsTest extends AbstractGatewayTest {
         web.options().uri("/api/trajets")
                 .header(HttpHeaders.ORIGIN, ANGULAR)
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, method)
-                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type,idempotency-key")
                 .exchange().expectStatus().isOk()
                 .expectHeader().valueEquals(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, ANGULAR)
                 .expectHeader().value(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, v -> assertThat(v).contains(method))
                 .expectHeader().value(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS,
-                        v -> assertThat(v.toLowerCase()).contains("authorization").contains("content-type"))
+                        v -> assertThat(v.toLowerCase()).contains("authorization").contains("content-type").contains("idempotency-key"))
                 .expectHeader().valueEquals(HttpHeaders.ACCESS_CONTROL_MAX_AGE, "3600")
                 .expectHeader().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS);
         assertNothingForwarded(); // answered by the Gateway, never by a service

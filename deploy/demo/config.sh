@@ -26,9 +26,23 @@ ADMIN_SUBJECT=00000000-0000-4000-8000-000000000005          # compte de dévelop
 # Services Spring : nom → dossier du dépôt → jar. Tous viennent de CE dépôt (chemins relatifs).
 SERVICES="eureka:Backend/eureka-server user:Backend/user-service carpooling:Backend/carpooling-service gateway:Backend/api-gateway"
 
+if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+  [ "$DEMO_PROJECT" != campride-demo ] || { echo "Use a dedicated DEMO_PROJECT for extended mode" >&2; exit 1; }
+  SERVICES="$SERVICES payment:Backend/payment-service booking:Backend/booking-service camping:Backend/camping-service communication:Backend/communication-service equipment:Backend/equipment-service"
+fi
+
 say() { printf '%s\n' "$*"; }
 die() { printf 'ERREUR : %s\n' "$*" >&2; exit 1; }
-DC() { docker compose -p "$DEMO_PROJECT" -f "$COMPOSE_FILE_PATH" --env-file "$ENV_FILE" "$@"; }
+DC() {
+  local files=(-f "$COMPOSE_FILE_PATH")
+  if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+    files+=(-f "$DEMO_DIR/compose.extra.yml")
+    if [ -f "$GEN/booking-service.env" ]; then
+      files+=(--env-file "$GEN/booking-service.env")
+    fi
+  fi
+  docker compose -p "$DEMO_PROJECT" --env-file "$ENV_FILE" "${files[@]}" "$@"
+}
 load_env() { [ -f "$ENV_FILE" ] || die "environnement non initialisé : lancer ./build.sh (ou ./up.sh)"; set -a; . "$ENV_FILE"; set +a; }
 mysql_app() { docker exec -i -e MYSQL_PWD="$MYSQL_APP_PASSWORD" "$DEMO_PROJECT-mysql" mysql -ucampride "$@"; }
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }

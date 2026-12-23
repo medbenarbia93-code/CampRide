@@ -1,0 +1,68 @@
+// Dedicated trusted agent with JDK 17, Maven, Python 3, Git, Bash and a local Docker daemon.
+// Use a separate checkout of the deployment branch. The existing Payment job is unchanged.
+pipeline {
+    agent { label 'campride-integration' }
+    options { disableConcurrentBuilds(); timeout(time: 45, unit: 'MINUTES') }
+    environment {
+        DEMO_BUILD = 'host'
+        FRONTEND_REF = 'origin/feature/angular-frontend'
+        BOOKING_REF = 'origin/feature/booking-lifecycle'
+        PAYMENT_REF = 'origin/feature/payment-integration'
+        CAMPING_REF = 'origin/feature/camping-service'
+        EQUIPMENT_REF = 'origin/feature/equipment-service'
+        COMMUNICATION_REF = 'origin/feature/communication-integration'
+    }
+    stages {
+        stage('Build committed features and validate Compose') {
+            steps {
+                sh 'STAGE_MANIFEST="$WORKSPACE/.camp-stage" deploy/demo/stage-features.sh'
+                script { env.STAGED = readFile('.camp-stage').trim() }
+                sh 'cp "$STAGED/revisions.txt" revisions.txt'
+                archiveArtifacts artifacts: 'revisions.txt'
+            }
+        }
+        stage('Angular') {
+            steps {
+                sh '''
+                    set -eu
+                    cd "$STAGED/Frontend/campride-frontend"
+                    export NG_CLI_ANALYTICS=false NG_BUILD_MAX_WORKERS=2
+                    npm ci --no-audit --no-fund
+                    npm test -- --watch=false
+                    npm run build
+                '''
+            }
+        }
+        stage('Service regression') {
+            steps {
+                sh '''
+                    set -eu
+                    cd "$STAGED"
+                    for service in Backend/*-service Backend/api-gateway; do
+                        mvn -B -q -f "$service/pom.xml" test
+                    done
+                '''
+            }
+        }
+        stage('Reservation and refund') {
+            steps { sh 'cd "$STAGED" && python3 deploy/demo/test-finance.py' }
+        }
+    }
+    post {
+        always {
+            script {
+                if (env.STAGED?.trim()) {
+                    sh '''
+                        mkdir -p "reports/$BUILD_NUMBER"
+                        for dir in "$STAGED"/Backend/*; do
+                            if [ -d "$dir/target/surefire-reports" ]; then
+                                cp "$dir"/target/surefire-reports/TEST-*.xml "reports/$BUILD_NUMBER/"
+                            fi
+                        done
+                    '''
+                    junit testResults: "reports/${env.BUILD_NUMBER}/*.xml"
+                }
+            }
+        }
+    }
+}

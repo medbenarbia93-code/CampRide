@@ -34,7 +34,13 @@ public class Autorisations {
         return possede(authentication, JwtCampRideConverter.APPELANT_HUMAIN);
     }
 
-    /** The driver-verification client WITH its scope. Such a caller may only receive the verification fields. */
+    /** The camping client with its dedicated scope. Such a caller may only receive the verification fields. */
+    public boolean estVerificateurOrganisateur(Authentication auth) {
+        return auth instanceof JwtAuthenticationToken jwt
+                && "camping-user-reader".equals(jwt.getToken().getClaimAsString("azp"))
+                && possede(auth, "SCOPE_users.organizer-verification.read");
+    }
+
     public boolean estVerificateurDeConducteur(Authentication authentication) {
         return possede(authentication, JwtCampRideConverter.APPELANT_VERIFICATEUR)
                 && possede(authentication, SCOPE_VERIFICATION);
