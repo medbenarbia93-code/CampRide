@@ -40,6 +40,7 @@ spring:
             read-timeout: 3000
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    connection-timeout: 3s   # default 60s: a vanished broker would freeze the outbox for a minute
     publisher-confirm-type: correlated
     publisher-returns: true
     template:

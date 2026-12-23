@@ -10,7 +10,7 @@ check_prereqs
 load_env
 
 MEM=$(docker info --format '{{.MemTotal}}')
-say "Docker : $((MEM/1048576)) Mo alloués à la VM (environ 2 Go sont nécessaires pour cet environnement)"
+say "Docker : $((MEM/1048576)) Mo alloués à la VM (environ 3 Go sont nécessaires, 2 avec DEMO_EXTENDED=0)"
 [ "$MEM" -ge 3500000000 ] || say "ATTENTION : moins de 3,5 Go alloués à Docker ; augmenter la mémoire dans les réglages de Docker Desktop."
 PORTS="$P_MYSQL $P_AMQP $P_RMQ_UI $P_KC $P_EUREKA $P_USER $P_CARPOOLING $P_GATEWAY"
 [ "$DEMO_EXTENDED" = 1 ] && PORTS="$PORTS $P_CONFIG $P_MAIL $P_WEB"
@@ -63,4 +63,4 @@ for _ in $(seq 1 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://loc
 if [ "$DEMO_EXTENDED" = 1 ]; then
   say "Application : http://localhost:$P_WEB   Messagerie de test : http://localhost:$P_MAIL"
 fi
-say "Environnement prêt en $(( $(date +%s) - T0 )) s — ./status.sh pour l'état, ./validate.py pour les scénarios"
+say "Environnement prêt en $(( $(date +%s) - T0 )) s — ./status.sh pour l'état, README.md pour les scénarios"
