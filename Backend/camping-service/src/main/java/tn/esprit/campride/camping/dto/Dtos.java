@@ -1,5 +1,6 @@
 package tn.esprit.campride.camping.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -14,7 +15,6 @@ import tn.esprit.campride.camping.entity.SortieCamping;
 import tn.esprit.campride.camping.enums.StatutParticipation;
 import tn.esprit.campride.camping.enums.StatutSortie;
 
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -78,7 +78,14 @@ public final class Dtos {
         }
     }
 
-    public record ErrorResponse(Instant timestamp, int status, String error, String message, String path,
-                                List<String> details) {
+    /** Error format of the shared contracts for new services. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public record ErrorResponse(String code, String message, List<String> details) {
+    }
+
+    public record MembreInterne(UUID outingId, UUID userId, UUID organizerId, boolean confirmed, boolean active) {
+    }
+
+    public record OrganisateurInterne(UUID outingId, UUID organizerId, boolean active) {
     }
 }

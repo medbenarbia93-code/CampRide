@@ -9,6 +9,7 @@ import tn.esprit.campride.camping.entity.SortieCamping;
 import tn.esprit.campride.camping.enums.StatutParticipation;
 import tn.esprit.campride.camping.enums.StatutSortie;
 import tn.esprit.campride.camping.exception.ErreurMetier;
+import tn.esprit.campride.camping.messaging.JournalEvenements;
 import tn.esprit.campride.camping.repository.ParticipationRepository;
 import tn.esprit.campride.camping.repository.SortieRepository;
 
@@ -23,11 +24,14 @@ public class ParticipationService {
 
     private final SortieRepository sorties;
     private final ParticipationRepository participations;
+    private final JournalEvenements evenements;
     private final Clock horloge;
 
-    public ParticipationService(SortieRepository sorties, ParticipationRepository participations, Clock horloge) {
+    public ParticipationService(SortieRepository sorties, ParticipationRepository participations,
+                                JournalEvenements evenements, Clock horloge) {
         this.sorties = sorties;
         this.participations = participations;
+        this.evenements = evenements;
         this.horloge = horloge;
     }
 
@@ -51,7 +55,9 @@ public class ParticipationService {
             throw ErreurMetier.conflit("La sortie est complète");
         }
         participation.confirmer(LocalDateTime.now(horloge));
-        return ParticipationResponse.de(participations.save(participation));
+        participation = participations.save(participation);
+        evenements.participantInscrit(sortie, utilisateurId);
+        return ParticipationResponse.de(participation);
     }
 
     /** By the participant themself or by the organiser. */
@@ -73,6 +79,7 @@ public class ParticipationService {
                 .filter(p -> p.getStatut() == StatutParticipation.CONFIRMEE)
                 .orElseThrow(() -> ErreurMetier.introuvable("Participation introuvable"));
         participation.annuler();
+        evenements.participantParti(sortie, utilisateurId);
     }
 
     /** Visible to the organiser and to confirmed participants. */

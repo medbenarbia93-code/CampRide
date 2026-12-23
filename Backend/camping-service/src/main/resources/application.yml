@@ -17,10 +17,35 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+  cloud:
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 3000
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
   security:
     oauth2:
+      client:
+        registration:
+          camping-user-reader:       # this service's own account, used only to call User Service
+            provider: keycloak
+            authorization-grant-type: client_credentials
+            client-id: camping-user-reader
+            client-secret: ${CAMPING_USER_SERVICE_CLIENT_SECRET:}   # no default: without it, creation answers 503
+            scope: users.organizer-verification.read
+        provider:
+          keycloak:
+            # override where this service reaches Keycloak by another address than the public issuer (Docker)
+            token-uri: ${CAMPING_TOKEN_URI:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token}
       resourceserver:
         jwt:
           issuer-uri: ${CAMPING_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
@@ -31,8 +56,23 @@ eureka:
   client:
     service-url:
       defaultZone: http://localhost:8761/eureka
-camping:
-  organisateur:
-    # user-service (default): creation answers 503 until the call to User Service is specified.
-    # jeton: interim, trusts the token's role and does not check account suspension.
-    verification: ${CAMPING_ORGANIZER_VERIFICATION:user-service}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        ignore-exceptions:      # an unknown user says nothing about User Service's health
+          - feign.FeignException$NotFound
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 5s

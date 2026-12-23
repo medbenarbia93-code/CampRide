@@ -1,20 +1,26 @@
 package tn.esprit.campride.camping;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
 import org.springframework.test.web.servlet.MockMvc;
+import tn.esprit.campride.camping.messaging.EvenementSortant;
+import tn.esprit.campride.camping.messaging.EvenementSortantRepository;
 import tn.esprit.campride.camping.repository.LieuRepository;
 import tn.esprit.campride.camping.repository.ParticipationRepository;
 import tn.esprit.campride.camping.repository.SortieRepository;
 import tn.esprit.campride.camping.service.ParticipationService;
+import tn.esprit.campride.camping.service.VerificationOrganisateur;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -26,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -46,20 +53,24 @@ class CampingApiTest {
     @Autowired ParticipationRepository participations;
     @Autowired SortieRepository sorties;
     @Autowired LieuRepository lieux;
+    @Autowired EvenementSortantRepository outbox;
+    @MockBean VerificationOrganisateur verification; // its own test: VerificationOrganisateurTest
 
     private final UUID organisateur = UUID.randomUUID();
     private final LocalDate demain = LocalDate.now(ZoneOffset.UTC).plusDays(1);
 
     @BeforeEach
     void vider() {
+        outbox.deleteAll();
         participations.deleteAll();
         sorties.deleteAll();
         lieux.deleteAll();
     }
 
     private static JwtRequestPostProcessor comme(UUID sujet, String... roles) {
-        return jwt().jwt(t -> t.subject(sujet.toString())).authorities(Arrays.stream(roles)
-                .map(r -> new SimpleGrantedAuthority("ROLE_" + r)).toArray(SimpleGrantedAuthority[]::new));
+        return jwt().jwt(t -> t.subject(sujet.toString())).authorities(Stream.concat(Stream.of("CALLER_HUMAN"),
+                        Arrays.stream(roles).map(r -> "ROLE_" + r))
+                .map(SimpleGrantedAuthority::new).toArray(SimpleGrantedAuthority[]::new));
     }
 
     private String corps(Object valeur) throws Exception {
@@ -98,7 +109,7 @@ class CampingApiTest {
         mvc.perform(get("/api/sorties").param("dateDebut", demain.plusDays(1).toString()))
                 .andExpect(jsonPath("$").isEmpty());
         mvc.perform(get("/api/sorties/{id}/participations", id)).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/lieux")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/lieux")).andExpect(status().isOk());
     }
 
     @Test
@@ -167,6 +178,36 @@ class CampingApiTest {
         mvc.perform(post("/api/sorties/{id}/participations", id).with(comme(UUID.randomUUID())))
                 .andExpect(status().isConflict());
         mvc.perform(get("/api/sorties")).andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void chaqueChangementEcritSonEvenement() throws Exception {
+        UUID id = sortie(3);
+        UUID membre = UUID.randomUUID();
+        mvc.perform(post("/api/sorties/{id}/participations", id).with(comme(membre))).andExpect(status().isCreated());
+        mvc.perform(delete("/api/sorties/{id}/participations/{u}", id, membre).with(comme(membre)))
+                .andExpect(status().isNoContent());
+        mvc.perform(delete("/api/sorties/{id}", id).with(comme(organisateur, "ORGANISATEUR")))
+                .andExpect(status().isNoContent());
+
+        List<EvenementSortant> evenements = outbox.findTop100ByPublishedAtIsNullOrderById();
+        assertThat(evenements).extracting(EvenementSortant::getRoutingKey)
+                .containsExactly("outing.created", "participant.joined", "participant.left", "outing.changed");
+        JsonNode rejoint = json.readTree(evenements.get(1).getPayload());
+        assertThat(rejoint.get("eventType").asText()).isEqualTo("ParticipantJoined");
+        assertThat(rejoint.get("outingId").asText()).isEqualTo(id.toString());
+        assertThat(rejoint.get("organizerId").asText()).isEqualTo(organisateur.toString());
+        assertThat(rejoint.get("userId").asText()).isEqualTo(membre.toString());
+        assertThat(rejoint.get("data").get("titre").asText()).isEqualTo("Week-end en forêt");
+        assertThat(Instant.parse(rejoint.get("occurredAt").asText())).isNotNull();
+        assertThat(json.readTree(evenements.get(3).getPayload()).get("data").get("statut").asText())
+                .isEqualTo("ANNULEE");
+    }
+
+    @Test
+    void uneErreurSuitLeFormatCommun() throws Exception {
+        mvc.perform(get("/api/sorties/{id}", UUID.randomUUID())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND")).andExpect(jsonPath("$.message").exists());
     }
 
     @Test
