@@ -46,6 +46,13 @@ GRANT ALL PRIVILEGES ON user_db_dev.* TO 'campride'@'%';
 GRANT ALL PRIVILEGES ON carpooling_db_dev.* TO 'campride'@'%';
 SQL
 # lisibles par l'utilisateur non privilégié des conteneurs (le dossier gen/ reste en 0700, donc privé sur l'hôte)
+if [ "${DEMO_EXTENDED:-0}" = 1 ]; then
+  python3 "$DEMO_DIR/extend-realm.py"
+  for service in payment booking camping communication; do
+    echo "CREATE DATABASE IF NOT EXISTS ${service}_db_dev CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" >> "$GEN/mysql-init.sql"
+    echo "GRANT ALL PRIVILEGES ON ${service}_db_dev.* TO 'campride'@'%';" >> "$GEN/mysql-init.sql"
+  done
+fi
 chmod 644 "$GEN/mysql-init.sql" "$GEN/campride-dev-realm.json"
 
 # 2. Jars : le code de ce dépôt, chemins relatifs, aucune dépendance à un autre dossier de travail.
@@ -72,7 +79,7 @@ done
 
 # 3. Images
 if [ "$NO_IMAGES" = 0 ]; then
-  missing=0
+  missing="${DEMO_EXTENDED:-0}"
   for img in eureka user-service carpooling-service api-gateway; do docker image inspect "$DEMO_PROJECT/$img:local" >/dev/null 2>&1 || missing=1; done
   if [ "$IF_MISSING" = 0 ] || [ "$missing" = 1 ]; then
     say "Images Docker"
