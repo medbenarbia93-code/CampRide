@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the baseline adopts it and Hibernate validates the mappings.
  */
 @Testcontainers
-@SpringBootTest(properties = "spring.flyway.baseline-on-migrate=true")
+@SpringBootTest(properties = {"spring.flyway.baseline-on-migrate=true", "spring.flyway.baseline-version=0"})
 class MySqlSchemaIT {
 
     @Container
