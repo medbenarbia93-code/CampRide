@@ -9,14 +9,43 @@ spring:
     password: ${MYSQL_PASSWORD:campride}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: none
   rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        retry:
+          enabled: true
+          max-attempts: 4
+        default-requeue-rejected: false
     host: ${RABBITMQ_HOST:localhost}
   security:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:8180/realms/campride
+          issuer-uri: ${BOOKING_KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/campride}
+          audiences: booking-service
+      client:
+        registration:
+          seats:
+            provider: keycloak
+            client-id: booking-service
+            client-secret: ${BOOKING_CLIENT_SECRET}
+            authorization-grant-type: client_credentials
+            scope: carpooling.blocages.write
+        provider:
+          keycloak:
+            token-uri: ${BOOKING_TOKEN_URI:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token}
+  cloud:
+    openfeign:
+      client:
+        config:
+          carpooling-service:
+            connectTimeout: 2000
+            readTimeout: 5000
 server:
   port: 8083
 eureka:
