@@ -1,23 +1,43 @@
-# CampRide — environnement d'intégration conteneurisé (`deploy/demo`)
+# CampRide — application complète conteneurisée (`deploy/demo`)
 
-Déploiement **de développement et de démonstration** de nos services implémentés : MySQL 8.4, RabbitMQ 3.13, Keycloak 25,
-Eureka, User Service, Carpooling Service et API Gateway, avec les migrations Flyway, la graine de développement,
-l'initialisation unique de l'administrateur, l'authentification PKCE et le simulateur du Booking Service.
-Tout se construit depuis **ce dépôt** (chemins relatifs, aucune autre copie de travail) ; rien n'est lu en dehors de lui.
+Déploiement **de développement et de démonstration** de toute l'application : les sept services métier, la Passerelle, Eureka,
+le Config Server, l'application Angular servie par Nginx, MySQL 8.4, RabbitMQ 3.13, Keycloak 25 et une messagerie de test.
+Tout se construit depuis **ce dépôt** (chemins relatifs, aucune autre copie de travail).
 
 ```bash
-./deploy/demo/up.sh           # depuis un clone neuf : compile, génère les identifiants, démarre, prépare les données
-./deploy/demo/validate.py     # validation de bout en bout
-./deploy/demo/demo-business.sh
+./deploy/demo/build.sh        # compile, génère les identifiants, construit les images
+./deploy/demo/up.sh           # démarre dans l'ordre et prépare les données (lance build.sh si besoin)
+./deploy/demo/status.sh
+./deploy/demo/stop.sh
 ```
+
+Puis ouvrir http://localhost:4200.
+
+`DEMO_EXTENDED=0` ne démarre que le socle (User, Carpooling, Passerelle), sous le projet `campride-core` : c'est ce qu'attendent
+`validate.py`, `demo-business.sh`, `demo-concurrency.sh` et `demo-rabbitmq.sh`, à lancer avec la même variable.
+
+## Scénario de soutenance
+
+Environ dix minutes. Mot de passe des comptes de démonstration : `DEV_USER_PASSWORD` dans `deploy/demo/gen/credentials.env`.
+Utiliser une fenêtre privée par compte.
+
+1. **Inscription** : « Créer un compte » ; ouvrir le courriel dans http://localhost:18025 et suivre le lien ; compléter le profil. Le rôle MEMBRE est affiché.
+2. **`organisateur`** : « Organiser une sortie », ajouter un lieu, créer la sortie, déclarer un besoin en matériel.
+3. **Nouveau membre** : rejoindre la sortie, apporter une partie du matériel, écrire dans la discussion du groupe.
+4. **`conducteur`** : ajouter un véhicule, publier un trajet lié à la sortie.
+5. **Nouveau membre** : depuis la sortie, ouvrir les covoiturages, réserver, confirmer le prix. La réservation passe à « Confirmée », la pastille des notifications s'allume sans recharger.
+6. **Annulation** : annuler la réservation, montrer les places rendues, le remboursement et sa notification.
+7. **Résilience** : `./deploy/demo/demo-fiabilite.sh` (dernière place, rejeux, place perdue après paiement, pannes de RabbitMQ, Payment et Carpooling).
+
+Le même parcours est automatisé dans un vrai navigateur : dossier `e2e/`.
 
 ## Prérequis
 
 | Outil | Quand | Rôle |
 |---|---|---|
-| Docker (Desktop ou Engine) avec Compose v2 ≥ 2.17 | toujours | exécute l'environnement ; **≥ 3,5 Go de mémoire** alloués à Docker (≈ 2 Go utilisés) |
+| Docker (Desktop ou Engine) avec Compose v2 ≥ 2.17 | toujours | exécute l'environnement ; **≥ 4 Go de mémoire** alloués à Docker |
 | bash, python3, curl, openssl | toujours | scripts, appels HTTP, génération des mots de passe |
-| JDK 17 et Maven 3.8+ | mode de compilation `host` seulement | compilent les quatre jars et génèrent le realm de développement |
+| JDK 17 et Maven 3.8+ | mode de compilation `host` seulement | compilent les jars et génèrent le realm de développement |
 
 **Aucun JDK ni Maven n'est nécessaire** si l'on compile dans Docker (voir ci-dessous). Un manque est détecté au début avec
 l'instruction d'installation (`./deploy/demo/build.sh --check` vérifie sans rien compiler). Ports libres requis : voir le tableau
@@ -26,20 +46,16 @@ des ports. macOS : éprouvé (Docker Desktop). Linux : visé, **non testé**.
 ## Premier démarrage
 
 ```bash
-git clone <dépôt> && cd CampRide && git checkout integration/campride-demo
+git clone <dépôt> && cd CampRide
 ./deploy/demo/up.sh
 ```
 
 `up.sh` est **idempotent** : relancé, il ne recrée, ne réinitialise ni ne duplique rien. Au premier lancement il :
-1. compile les quatre services (`Backend/eureka-server`, `user-service`, `carpooling-service`, `api-gateway`) et construit les images ;
+1. compile les services, puis construit les images (Angular est compilé dans la sienne) ;
 2. génère localement les identifiants (`.env`, `gen/`) — jamais affichés, jamais versionnés ;
-3. démarre MySQL, RabbitMQ, Keycloak (import du realm de développement) et Eureka ;
-4. crée le client simulateur du Booking Service, démarre User Service (Flyway), applique la graine, initialise l'administrateur (une fois) ;
-5. démarre Carpooling et la Passerelle puis attend que celle-ci route réellement vers Carpooling.
-
-Durées mesurées (macOS, 8 CPU, Docker 3,9 Go) : premier démarrage depuis un clone neuf, compilation en mode Docker avec
-cache Maven déjà rempli : **124 s** (dont 22 s de compilation et d'images) ; avec un cache Maven vide : environ 5 min de plus
-(téléchargements) ; démarrages suivants : 5 s si tout tourne, 40 à 47 s après un arrêt.
+3. démarre MySQL, RabbitMQ, Keycloak (import du realm de développement), Eureka, le Config Server et la messagerie de test ;
+4. crée le client de service de Booking, démarre User Service (Flyway), applique la graine, initialise l'administrateur (une fois) ;
+5. démarre Carpooling, la Passerelle, les cinq autres services métier et l'application web, puis attend que la Passerelle route réellement.
 
 ### Modes de compilation
 
@@ -65,13 +81,18 @@ même nom l'emporte (`P_GATEWAY=28080 ./deploy/demo/up.sh`, à répéter pour ch
 | Eureka | 18761 | registre des services |
 | Keycloak | 18180 | realm `campride` ; émetteur public `http://localhost:18180/realms/campride` |
 | MySQL | 13306 | bases de développement dédiées |
-| RabbitMQ | 25672 (AMQP), 15673 (gestion) | exchange `campride.events`, outbox de Carpooling |
+| RabbitMQ | 25672 (AMQP), 15673 (gestion) | exchange `campride.events` |
+| Application web | 4200 | Angular servi par Nginx ; port imposé par le client Keycloak et le CORS de la Passerelle |
+| Config Server | 18888 | configuration partagée de `Backend/config-repo` |
+| Messagerie de test (Mailpit) | 18025 | reçoit les courriels de Keycloak ; rien ne quitte la machine |
+
+Booking, Camping, Equipment, Payment et Communication ne publient aucun port : on les atteint par la Passerelle.
 
 Les services se parlent par leurs noms Docker (`mysql`, `rabbitmq`, `keycloak`, `eureka`, …) sur un réseau dédié. Les jetons
 portent l'émetteur **public** ; les services vérifient les signatures avec l'adresse interne de Keycloak. La validation des
 jetons (signature, émetteur, audience) n'est affaiblie nulle part.
 
-**Isolation** : tous les conteneurs, volumes, réseau et images portent le préfixe `DEMO_PROJECT` (défaut `campride-demo`).
+**Isolation** : tous les conteneurs, volumes, réseau et images portent le préfixe `DEMO_PROJECT` (défaut `campride-full` ; `campride-demo`, la démonstration d'origine, est refusé pour ne jamais toucher à ses volumes).
 Un second environnement indépendant est possible avec `DEMO_PROJECT=autre-nom` **et** d'autres ports ; ne pas lancer deux
 environnements complets sur une machine de 4 Go.
 
@@ -81,7 +102,9 @@ environnements complets sur une machine de 4 Go.
 |---|---|
 | Démarrer (idempotent) | `./deploy/demo/up.sh` |
 | État, mémoire, adresses Eureka | `./deploy/demo/status.sh` |
-| Validation complète (26 contrôles) | `./deploy/demo/validate.py` |
+| Fiabilité de l'application complète | `./deploy/demo/demo-fiabilite.sh` |
+| Parcours complet par l'API | `python3 deploy/demo/journey.py` |
+| Validation du socle (26 contrôles) | `./deploy/demo/validate.py` |
 | Persistance après redémarrage (10 contrôles) | `./deploy/demo/validate.py` puis `./deploy/demo/stop.sh && ./deploy/demo/up.sh && ./deploy/demo/validate.py persist` |
 | Arrêter **sans rien supprimer** | `./deploy/demo/stop.sh` (`--remove` retire aussi les conteneurs arrêtés ; les volumes ne sont jamais supprimés) |
 
@@ -89,7 +112,7 @@ environnements complets sur une machine de 4 Go.
 
 ## Démonstrations de présentation
 
-Trois scripts, sortie en français, étapes numérotées, PASS/FAIL, codes HTTP et durées mesurées. Ils ne ciblent que les
+Trois scripts du socle (`DEMO_EXTENDED=0`), sortie en français, étapes numérotées, PASS/FAIL, codes HTTP et durées mesurées. Ils ne ciblent que les
 conteneurs du projet (refus explicite si l'environnement n'est pas sain, aucun repli), n'affichent aucun jeton ni secret,
 utilisent des données synthétiques étiquetées par exécution et peuvent être relancés sans rien supprimer d'autre.
 Prérequis : `up.sh` terminé.
@@ -125,8 +148,8 @@ affiché ni versionné. Connexion par **code d'autorisation + PKCE** (client pub
 | `administrateur` | MEMBRE, ADMINISTRATEUR | actif (rôle accordé par l'initialisation unique du service) |
 
 Clients de service : `carpooling-user-reader` (Carpooling → User Service, scope `users.driver-verification.read`) et
-`booking-service`, **simulateur** du Booking Service (client credentials, `azp=booking-service`, scope
-`carpooling.blocages.write`). Aucun n'a de rôle ni de permission d'administration.
+`booking-service` (Booking → Carpooling, client credentials, `azp=booking-service`, scope
+`carpooling.blocages.write`), plus `camping-user-reader`, `equipment-camping-reader` et `communication-camping-reader`. Aucun n'a de rôle ni de permission d'administration.
 Vérifier un compte : `./deploy/demo/pkce.py check conducteur`.
 
 ## Données persistantes, identifiants et fichiers générés
@@ -155,17 +178,19 @@ Pour repartir de zéro : `./deploy/demo/stop.sh --remove`, supprimer **explicite
 | Conteneurs tués, Docker manque de mémoire | VM Docker trop petite ou autre environnement actif | allouer ≥ 3,5 Go ; un seul environnement CampRide à la fois |
 | La Passerelle répond 503 juste après un redémarrage | elle n'a pas encore vu les services dans Eureka | attendre quelques secondes (rafraîchissement toutes les 5 s) |
 | 401 avec un jeton valide | émetteur différent de `http://localhost:<P_KC>/realms/campride` | utiliser les mêmes ports partout |
+| « Connexion indisponible » dans l'application | Keycloak ne répond pas | `./deploy/demo/status.sh`, puis recharger la page |
+| Pas de courriel de vérification | messagerie arrêtée | `docker start <projet>-mail`, puis « renvoyer le courriel » sur la page de Keycloak |
+| Un service recréé répond 503 par la Passerelle | ancienne adresse gardée en mémoire | attendre 30 s, sinon `docker restart <projet>-gateway` |
+| Une réservation reste « Paiement en cours » | Payment ou RabbitMQ arrêté | relancer ; le traitement reprend seul, ou la réservation expire après 15 minutes |
+| Messages dans une file `.dlq` | message illisible ou refusé | interface RabbitMQ (15673) ; corriger la cause avant de rejouer |
 | La graine est refusée | voir `logs/seed.log` | rien n'a été écrit |
 | Échec de compilation | voir `logs/build-<service>.log` | JDK 17, accès à Maven Central |
-| Journaux d'un service | – | `docker logs <projet>-<service>` (ex. `campride-demo-carpooling`) |
+| Journaux d'un service | – | `docker logs <projet>-<service>` (ex. `campride-full-carpooling`) |
 
-## Services simulés et limites connues
+## Limites connues
 
-- **Booking Service** : simulé par le client Keycloak `booking-service` ; le vrai service n'existe pas encore.
-- **Consommateur d'événements** : les démonstrations utilisent une file de démonstration ; ce n'est **pas** le Communication Service.
-- **Communication Service** et **Config Server** : non déployés. Les événements de Carpooling (`ride.published`, `ride.cancelled`)
-  ne sont pas consommés ; leurs champs (`tripId`, `driverId`) ne correspondent pas à ceux que Communication attend
-  (`trajetId`, `userId`) : point à traiter avec son équipe.
+- Le paiement est simulé : aucune carte bancaire n'est demandée ni enregistrée.
+- Le realm et les bases supplémentaires ne sont créés que sur des volumes vides : un ancien volume n'est jamais modifié.
 - Keycloak en `start-dev` avec base H2 interne (persistante dans un volume, non adaptée à la production).
 - Un seul environnement complet à la fois sur une machine de 4 Go ; Carpooling, Eureka, User Service et la Passerelle
   approchent de leur limite de mémoire (≈ 480/512, 250/256, 370/384, 310/320 Mo) : ne pas réduire les limites.
