@@ -28,8 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MySqlSchemaIT {
 
     @Container
-    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4").withUsername("root")
-            .withPassword("test")
+    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4").withUsername("campride")
+            .withPassword("campride")
             .withCopyFileToContainer(MountableFile.forHostPath("../../infra/mysql/init.sql"),
                     "/docker-entrypoint-initdb.d/00-init.sql");
 
