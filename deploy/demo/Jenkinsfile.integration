@@ -1,68 +1,49 @@
-// Dedicated trusted agent with JDK 17, Maven, Python 3, Git, Bash and a local Docker daemon.
-// Use a separate checkout of the deployment branch. The existing Payment job is unchanged.
+// Intégration de l'application complète, depuis ce seul dépôt. Les pipelines de Payment et de Communication restent inchangés.
+// Agent dédié et de confiance : JDK 17, Maven, Node 24, Python 3, Bash et un Docker local (4 Go au moins, aucune autre
+// démonstration CampRide active). L'environnement porte le numéro du build ; ses volumes sont conservés à l'arrêt.
 pipeline {
     agent { label 'campride-integration' }
-    options { disableConcurrentBuilds(); timeout(time: 45, unit: 'MINUTES') }
+    options { disableConcurrentBuilds(); timeout(time: 60, unit: 'MINUTES'); timestamps() }
     environment {
         DEMO_BUILD = 'host'
-        FRONTEND_REF = 'origin/feature/angular-frontend'
-        BOOKING_REF = 'origin/feature/booking-lifecycle'
-        PAYMENT_REF = 'origin/feature/payment-integration'
-        CAMPING_REF = 'origin/feature/camping-service'
-        EQUIPMENT_REF = 'origin/feature/equipment-service'
-        COMMUNICATION_REF = 'origin/feature/communication-integration'
+        DEMO_PROJECT = "campride-ci-${env.BUILD_NUMBER}"
+        NG_CLI_ANALYTICS = 'false'
     }
     stages {
-        stage('Build committed features and validate Compose') {
-            steps {
-                sh 'STAGE_MANIFEST="$WORKSPACE/.camp-stage" deploy/demo/stage-features.sh'
-                script { env.STAGED = readFile('.camp-stage').trim() }
-                sh 'cp "$STAGED/revisions.txt" revisions.txt'
-                archiveArtifacts artifacts: 'revisions.txt'
-            }
-        }
-        stage('Angular') {
-            steps {
-                sh '''
-                    set -eu
-                    cd "$STAGED/Frontend/campride-frontend"
-                    export NG_CLI_ANALYTICS=false NG_BUILD_MAX_WORKERS=2
-                    npm ci --no-audit --no-fund
-                    npm test -- --watch=false
-                    npm run build
-                '''
-            }
-        }
-        stage('Service regression') {
-            steps {
-                sh '''
-                    set -eu
-                    cd "$STAGED"
-                    for service in Backend/*-service Backend/api-gateway; do
-                        mvn -B -q -f "$service/pom.xml" test
-                    done
-                '''
-            }
-        }
-        stage('Reservation and refund') {
-            steps { sh 'cd "$STAGED" && python3 deploy/demo/test-finance.py' }
-        }
-    }
-    post {
-        always {
-            script {
-                if (env.STAGED?.trim()) {
-                    sh '''
-                        mkdir -p "reports/$BUILD_NUMBER"
-                        for dir in "$STAGED"/Backend/*; do
-                            if [ -d "$dir/target/surefire-reports" ]; then
-                                cp "$dir"/target/surefire-reports/TEST-*.xml "reports/$BUILD_NUMBER/"
-                            fi
-                        done
-                    '''
-                    junit testResults: "reports/${env.BUILD_NUMBER}/*.xml"
+        stage('Tests') {
+            parallel {
+                stage('Plateforme') {
+                    steps { sh 'for s in api-gateway user-service eureka-server config-server; do mvn -B -q -f "Backend/$s/pom.xml" clean test; done' }
+                }
+                stage('Carpooling, Booking, Payment') {
+                    steps { sh 'for s in carpooling-service booking-service payment-service; do mvn -B -q -f "Backend/$s/pom.xml" clean test; done' }
+                }
+                stage('Camping, Equipment, Communication') {
+                    steps { sh 'for s in camping-service equipment-service communication-service; do mvn -B -q -f "Backend/$s/pom.xml" clean test; done' }
+                }
+                stage('Angular') {
+                    steps {
+                        dir('Frontend/campride-frontend') { sh 'npm ci --no-audit --no-fund && npm test -- --watch=false && npm run build' }
+                    }
                 }
             }
+            post { always { junit allowEmptyResults: true, testResults: 'Backend/*/target/surefire-reports/TEST-*.xml' } }
+        }
+        stage('Migrations sur un vrai MySQL') {
+            steps { sh 'for s in carpooling camping equipment communication; do mvn -B -q -f "Backend/$s-service/pom.xml" -Pmysql-it test; done' }
+        }
+        stage('Déploiement complet') {
+            // un environnement neuf à chaque build : identifiants, bases et realm sont créés pour lui
+            steps { sh 'rm -rf deploy/demo/.env deploy/demo/gen deploy/demo/build && ./deploy/demo/build.sh && ./deploy/demo/up.sh && ./deploy/demo/status.sh' }
+        }
+        stage('Parcours et fiabilité') {
+            steps {
+                sh 'python3 deploy/demo/journey.py'
+                dir('e2e') { sh 'npm ci --no-audit --no-fund && npx playwright install chromium && npx playwright test' }
+                sh './deploy/demo/demo-fiabilite.sh'
+            }
+            post { always { archiveArtifacts allowEmptyArchive: true, artifacts: 'e2e/playwright-report/**' } }
         }
     }
+    post { always { sh './deploy/demo/stop.sh || true' } }
 }
