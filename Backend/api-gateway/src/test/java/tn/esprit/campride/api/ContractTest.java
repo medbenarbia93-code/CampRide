@@ -52,7 +52,7 @@ class ContractTest extends AbstractGatewayTest {
                 // anything else below an outing, and deeper shapes
                 new String[]{"GET", "/api/sorties/7/anything"}, new String[]{"GET", "/api/sorties/7/a/b"},
                 // the other camping resources are not opened by this rule
-                new String[]{"GET", "/api/lieux"}, new String[]{"POST", "/api/lieux"});
+                new String[]{"GET", "/api/lieux/7"}, new String[]{"POST", "/api/lieux"});
     }
 
     @ParameterizedTest(name = "{0} {1}")

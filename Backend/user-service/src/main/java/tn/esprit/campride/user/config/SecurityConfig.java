@@ -93,7 +93,7 @@ public class SecurityConfig {
     /** The one rule with a scope: a verification client without it is told so (403 insufficient_scope). */
     private static AuthorizationManager<RequestAuthorizationContext> consultation(Autorisations acces) {
         AuthorizationManager<RequestAuthorizationContext> regle = siCible((qui, subject) ->
-                acces.estVerificateurDeConducteur(qui) || acces.estProprietaire(qui, subject)
+                acces.estVerificateurDeConducteur(qui) || acces.estVerificateurOrganisateur(qui) || acces.estProprietaire(qui, subject)
                         || acces.estAdministrateurActif(qui));
         return (authentication, context) -> {
             if (acces.estVerificateurSansScope(authentication.get())) {
@@ -132,6 +132,8 @@ public class SecurityConfig {
         Assert.state(isName(frontendClientId), "user.security.frontend-client-id must be a client id");
         Assert.state(isName(verificationClientId),
                 "user.security.driver-verification-client-id must be a client id");
+        Assert.state(!"camping-user-reader".equals(frontendClientId) && !"camping-user-reader".equals(verificationClientId),
+                "camping-user-reader has a dedicated machine identity");
         Assert.state(!frontendClientId.equals(verificationClientId),
                 "the frontend and driver-verification clients must be different: a machine would act as a person");
     }

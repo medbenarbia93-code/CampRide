@@ -105,7 +105,7 @@ public class SecurityConfig {
                     }
                     // public consultation of outings (dossier: "consultation publique des trajets et sorties"). Exactly
                     // these two shapes: never /api/sorties/** (participations and equipment needs stay protected).
-                    a.pathMatchers(HttpMethod.GET, "/api/sorties", "/api/sorties/*").permitAll();
+                    a.pathMatchers(HttpMethod.GET, "/api/sorties", "/api/sorties/*", "/api/lieux").permitAll();
                     // refund requests: administrators from outside; Payment's event-driven refunds do not use the Gateway
                     a.pathMatchers(HttpMethod.POST, "/api/paiements/*/remboursements", "/api/paiements/*/remboursements/**")
                             .hasRole("ADMINISTRATEUR");

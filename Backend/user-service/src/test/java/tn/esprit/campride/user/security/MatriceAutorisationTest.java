@@ -82,6 +82,18 @@ class MatriceAutorisationTest extends SecurityTestBase {
         return roles.findByCode(code).orElseGet(() -> roles.saveAndFlush(new Role(code, code.name())));
     }
 
+    @Test
+    void campingReaderIsIsolatedFromHumansAndDriverReader() throws Exception {
+        String cible = "/api/utilisateurs/" + PROPRIETAIRE;
+        var claims = verificateur(ADMIN).claim("azp","camping-user-reader");
+        envoyer(get(cible), signer(claims)).andExpect(status().isForbidden());
+        String camping = signer(claims.claim("scope","users.organizer-verification.read"));
+        envoyer(get(cible), camping).andExpect(status().isOk())
+                .andExpect(jsonPath("$.keycloakSubject").value(PROPRIETAIRE))
+                .andExpect(jsonPath("$.email").doesNotExist());
+        envoyer(modification(cible), camping).andExpect(status().isForbidden());
+    }
+
     private static String membre(String subject) {
         return signer(personne(subject, "MEMBRE"));
     }
