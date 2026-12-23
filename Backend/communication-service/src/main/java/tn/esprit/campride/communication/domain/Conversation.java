@@ -1,5 +1,7 @@
 package tn.esprit.campride.communication.domain;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -22,9 +24,12 @@ import java.util.UUID;
 public class Conversation {
 
     @Id
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(length = 36)
     private UUID id = UUID.randomUUID();
 
-    @Column(name = "sortie_id", nullable = false)
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    @Column(name = "sortie_id", nullable = false, length = 36)
     private UUID sortieId;
 
     @Column(nullable = false, length = 150)

@@ -13,6 +13,7 @@ import tn.esprit.campride.communication.service.NotificationService;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -39,28 +40,31 @@ public class EventProcessor {
         }
         String type = resolveType(raw, routingKey);
         // le type est déduit de la clé de routage si l'émetteur ne l'a pas mis dans le message
-        EventEnvelope e = new EventEnvelope(raw.eventId(), type, raw.occurredAt(), raw.userId(),
-                raw.recipients(), raw.sortieId(), raw.reservationId(), raw.trajetId(), raw.data());
+        // les anciens messages Carpooling ne portent que driverId
+        UUID userId = raw.userId() == null && type.startsWith("Ride") ? raw.driverId() : raw.userId();
+        EventEnvelope e = new EventEnvelope(raw.eventId(), type, raw.occurredAt(), userId,
+                raw.recipients(), raw.sortieId(), raw.reservationId(), raw.trajetId(), raw.data(), raw.driverId());
         switch (type) {
             case "RidePublished" -> notifyUsers(single(e), e, "Trajet publié",
                     "Votre trajet a bien été publié.");
-            case "RideCancelled" -> notifyUsers(recipients(e), e, "Trajet annulé",
+            case "RideCancelled" -> notifyUsers(targets(e), e, "Trajet annulé",
                     "Un trajet auquel vous étiez inscrit a été annulé.");
-            case "ReservationConfirmed" -> notifyUsers(recipients(e), e, "Réservation confirmée",
+            case "ReservationConfirmed" -> notifyUsers(targets(e), e, "Réservation confirmée",
                     "Votre place est réservée.");
-            case "ReservationCancelled" -> notifyUsers(recipients(e), e, "Réservation annulée",
+            case "ReservationCancelled" -> notifyUsers(targets(e), e, "Réservation annulée",
                     "Votre réservation a été annulée.");
-            case "PaymentSucceeded" -> notifyUsers(recipients(e), e, "Paiement accepté",
+            case "PaymentSucceeded" -> notifyUsers(targets(e), e, "Paiement accepté",
                     "Votre paiement a été accepté.");
-            case "PaymentFailed" -> notifyUsers(recipients(e), e, "Paiement refusé",
+            case "PaymentFailed" -> notifyUsers(targets(e), e, "Paiement refusé",
                     "Votre paiement a échoué : la réservation n'est pas confirmée.");
+            case "RefundCompleted" -> notifyUsers(targets(e), e, "Remboursement effectué",
+                    "Votre paiement a été remboursé.");
             case "OutingCreated" -> onOutingCreated(e);
-            case "OutingChanged" -> notifyUsers(outingMembers(need(e.sortieId(), "sortieId"), null), e,
-                    "Sortie modifiée", "La sortie « " + text(e, "titre", "camping") + " » a été modifiée.");
+            case "OutingChanged" -> onOutingChanged(e);
             case "ParticipantJoined" -> onParticipantJoined(e);
             case "ParticipantLeft" -> onParticipantLeft(e);
-            case "ContributionUpdated" -> notifyUsers(outingMembers(need(e.sortieId(), "sortieId"), e.userId()), e,
-                    "Matériel mis à jour", "La liste du matériel de la sortie a changé.");
+            case "ContributionUpdated" -> notifyUsers(targets(e), e,
+                    "Matériel mis à jour", "Une contribution au matériel de la sortie a changé.");
             default -> {
                 log.warn("Type d'événement inconnu '{}' (routingKey={}) : ignoré", type, routingKey);
                 return;
@@ -77,6 +81,13 @@ public class EventProcessor {
         }
         notifyUsers(single(e), e, "Sortie créée",
                 "Votre sortie « " + c.getTitre() + " » est créée. Une conversation de groupe est ouverte.");
+    }
+
+    private void onOutingChanged(EventEnvelope e) {
+        boolean annulee = "ANNULEE".equals(text(e, "statut", ""));
+        notifyUsers(outingMembers(need(e.sortieId(), "sortieId"), null), e,
+                annulee ? "Sortie annulée" : "Sortie modifiée",
+                "La sortie « " + text(e, "titre", "camping") + " » a été " + (annulee ? "annulée." : "modifiée."));
     }
 
     private void onParticipantJoined(EventEnvelope e) {
@@ -118,14 +129,14 @@ public class EventProcessor {
         return e.userId() == null ? List.of() : List.of(e.userId());
     }
 
-    /** recipients explicites, sinon userId. */
-    private List<UUID> recipients(EventEnvelope e) {
+    /** userId et destinataires explicites, sans doublon ; jamais toute la sortie quand les cibles manquent. */
+    private List<UUID> targets(EventEnvelope e) {
         Set<UUID> out = new LinkedHashSet<>();
-        if (e.recipients() != null) {
-            out.addAll(e.recipients());
-        }
-        if (out.isEmpty() && e.userId() != null) {
+        if (e.userId() != null) {
             out.add(e.userId());
+        }
+        if (e.recipients() != null) {
+            e.recipients().stream().filter(Objects::nonNull).forEach(out::add);
         }
         return List.copyOf(out);
     }

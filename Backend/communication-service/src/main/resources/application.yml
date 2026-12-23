@@ -8,14 +8,32 @@ spring:
     import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}"
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/communication_db?createDatabaseIfNotExist=true&serverTimezone=UTC
-    username: ${DB_USER:root}
-    password: ${DB_PASSWORD:}
+    username: ${DB_USER:${MYSQL_USER:campride}}
+    password: ${DB_PASSWORD:${MYSQL_PASSWORD:campride}}
+  flyway:
+    # Flyway owns the schema. A database already filled by infra/mysql/init.sql has no history and is refused:
+    # adopt it once with SPRING_FLYWAY_BASELINE_ON_MIGRATE=true.
+    baseline-on-migrate: false
+    baseline-version: 0
+    clean-disabled: true
   jpa:
     open-in-view: false
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
+    properties:
+      hibernate.type.preferred_instant_jdbc_type: TIMESTAMP
+      hibernate.jdbc.time_zone: UTC
+  cloud:
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 3000
   rabbitmq:
-    host: ${RABBIT_HOST:localhost}
+    host: ${RABBITMQ_HOST:${RABBIT_HOST:localhost}}
     port: ${RABBIT_PORT:5672}
     username: ${RABBIT_USER:guest}
     password: ${RABBIT_PASSWORD:guest}
@@ -29,9 +47,21 @@ spring:
           multiplier: 2
   security:
     oauth2:
+      client:
+        registration:
+          communication-camping-reader:   # this service's own account, used only to ask who organises an outing
+            provider: keycloak
+            authorization-grant-type: client_credentials
+            client-id: communication-camping-reader
+            client-secret: ${COMMUNICATION_CAMPING_CLIENT_SECRET:}   # no default: without it, manual creation is 503
+            scope: camping.ownership.read
+        provider:
+          keycloak:
+            token-uri: ${COMMUNICATION_TOKEN_URI:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token}
       resourceserver:
         jwt:
-          issuer-uri: ${KEYCLOAK_ISSUER:http://localhost:8080/realms/campride}
+          issuer-uri: ${COMMUNICATION_KEYCLOAK_ISSUER_URI:${KEYCLOAK_ISSUER:http://localhost:8180/realms/campride}}
+          audiences: ${COMMUNICATION_JWT_AUDIENCE:communication-service}
 
 eureka:
   client:
@@ -44,8 +74,24 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health
 
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        ignore-exceptions:
+          - feign.FeignException$NotFound
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 5s

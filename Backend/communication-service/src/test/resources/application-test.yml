@@ -1,13 +1,22 @@
 spring:
+  # H2 runs the real migrations and Hibernate validates the mappings against them
   datasource:
-    url: jdbc:h2:mem:communication_test;MODE=MySQL;DB_CLOSE_DELAY=-1
+    url: jdbc:h2:mem:communication_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
     driver-class-name: org.h2.Driver
     username: sa
     password:
+  flyway:
+    enabled: true
   jpa:
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
   rabbitmq:
     listener:
       simple:
         auto-startup: false   # pas de broker pendant les tests
+  security:
+    oauth2:
+      client:
+        registration:
+          communication-camping-reader:
+            client-secret: test-only
