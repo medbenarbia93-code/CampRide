@@ -17,6 +17,8 @@ export class AuthService {
   readonly nom = signal('');
   readonly roles = signal<string[]>([]);
   readonly indisponible = signal(false);
+  /** Signed in with Keycloak, but the CampRide profile does not exist yet. */
+  readonly profilManquant = signal(false);
 
   async init(): Promise<void> {
     this.keycloak.onAuthRefreshSuccess = () => this.synchroniser();
@@ -41,6 +43,11 @@ export class AuthService {
 
   login(path = location.pathname): Promise<void> {
     return this.keycloak.login({ redirectUri: location.origin + path, scope: 'openid profile email' });
+  }
+
+  /** Keycloak creates the account and verifies the e-mail address; the profile is completed on return. */
+  creerCompte(): Promise<void> {
+    return this.keycloak.register({ redirectUri: `${location.origin}/profil`, scope: 'openid profile email' });
   }
 
   logout(): Promise<void> {

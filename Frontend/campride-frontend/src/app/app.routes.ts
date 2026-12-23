@@ -1,10 +1,10 @@
 import { Routes } from '@angular/router';
-import { authGuard } from './core/http';
+import { authGuard, roleGuard } from './core/http';
 
 export const routes: Routes = [
   { path: '', pathMatch: 'full', redirectTo: 'sorties' },
   { path: 'sorties', title: 'Sorties · CampRide', loadComponent: () => import('./pages/sorties').then((m) => m.SortiesPage) },
-  { path: 'sorties/nouvelle', canActivate: [authGuard], loadComponent: () => import('./pages/sortie-form').then((m) => m.SortieFormPage) },
+  { path: 'sorties/nouvelle', canActivate: [roleGuard('ORGANISATEUR')], loadComponent: () => import('./pages/sortie-form').then((m) => m.SortieFormPage) },
   { path: 'sorties/:id', loadComponent: () => import('./pages/sortie-detail').then((m) => m.SortieDetailPage) },
   { path: 'sorties/:id/modifier', canActivate: [authGuard], loadComponent: () => import('./pages/sortie-form').then((m) => m.SortieFormPage) },
   { path: 'trajets', title: 'Covoiturage · CampRide', loadComponent: () => import('./pages/trajets').then((m) => m.TrajetsPage) },

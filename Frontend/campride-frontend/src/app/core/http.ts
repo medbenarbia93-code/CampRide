@@ -1,6 +1,6 @@
 import { HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
-import { CanActivateFn } from '@angular/router';
+import { CanActivateFn, Router } from '@angular/router';
 import { from, switchMap } from 'rxjs';
 import { AuthService } from './auth';
 import { APP_CONFIG } from './config';
@@ -24,8 +24,15 @@ export const authGuard: CanActivateFn = (_route, state) => {
   if (auth.authenticated()) {
     return true;
   }
-  if (!auth.indisponible()) {
-    void auth.login(state.url);
+  if (auth.indisponible()) {
+    return inject(Router).parseUrl('/sorties'); // public pages keep working without Keycloak
   }
+  void auth.login(state.url);
   return false;
 };
+
+/** Signed in with one role. Display only: every service checks the role again. */
+export const roleGuard = (role: string): CanActivateFn => (route, state) =>
+  inject(AuthService).authenticated()
+    ? inject(AuthService).a(role) || inject(Router).parseUrl('/sorties')
+    : authGuard(route, state);

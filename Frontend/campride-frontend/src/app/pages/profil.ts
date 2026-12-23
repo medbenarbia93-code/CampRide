@@ -19,7 +19,7 @@ import { Tache } from '../core/tache';
         <dt>Rôles</dt><dd>{{ p.roles.join(', ') }}</dd>
       </dl>
     } @else if (aInscrire()) {
-      <p>Terminez votre inscription CampRide. Votre adresse e-mail doit être vérifiée.</p>
+      <p>Bienvenue {{ auth.nom() }} ! Terminez votre inscription CampRide : le téléphone est facultatif.</p>
     }
     @if (profil() || aInscrire()) {
       <form class="formulaire" (ngSubmit)="enregistrer()">
@@ -31,7 +31,7 @@ import { Tache } from '../core/tache';
 })
 export class ProfilPage implements OnInit {
   private readonly api = inject(Api);
-  private readonly auth = inject(AuthService);
+  readonly auth = inject(AuthService);
   readonly tache = new Tache();
   readonly profil = signal<Profil | null>(null);
   readonly aInscrire = signal(false);
@@ -63,5 +63,6 @@ export class ProfilPage implements OnInit {
   private afficher(profil: Profil): void {
     this.telephone = profil.telephone ?? '';
     this.profil.set(profil);
+    this.auth.profilManquant.set(false);
   }
 }
